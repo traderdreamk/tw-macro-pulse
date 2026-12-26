@@ -1,0 +1,108 @@
+name: 每日盤後動能水溫更新 (Daily Pulse Sync)
+
+on:
+  schedule:
+    # 台灣時間週一至週五 22:25（UTC 14:25），接力在主站 21:30 與實驗室 22:00 後
+    - cron: '25 14 * * 1-5'
+  workflow_dispatch:
+    inputs:
+      full_index_backfill:
+        description: '是否全量重抓 2019–至今 TWSE/TPEx 官方指數歷史（耗時較久）'
+        required: false
+        type: boolean
+        default: false
+
+concurrency:
+  group: tw-pulse-data-lock
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  daily-pulse:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: 取得本專案最新程式碼
+        uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: 淺抓姊妹站 tw-backtest-lab（唯讀）
+        uses: actions/checkout@v4
+        with:
+          repository: traderdreamk/tw-backtest-lab
+          ref: main
+          fetch-depth: 1
+          path: _ext/lab
+
+      - name: 淺抓姊妹站 tw-stock-screener（唯讀）
+        uses: actions/checkout@v4
+        with:
+          repository: traderdreamk/tw-stock-screener
+          ref: main
+          fetch-depth: 1
+          path: _ext/screener
+
+      - name: 設定 Python 環境
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: 設定 Node.js 環境
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: 安裝 Python 相依套件
+        run: pip install -r requirements.txt
+
+      - name: 執行前後端自動化單元測試（通過後才更新資料）
+        run: |
+          python -m py_compile scripts/*.py tests/*.py
+          python -m unittest discover -s tests -v
+          node --check assets/app.js
+          node --check assets/demo_bundle.js
+          node --test tests/test_frontend.mjs
+
+      - name: 增量更新官方 TWSE/TPEx 加權與櫃買指數日線
+        run: |
+          if [ "${{ inputs.full_index_backfill }}" = "true" ]; then
+            python scripts/fetch_index_history.py --start-year 2019 --full --max-minutes 10
+          else
+            python scripts/fetch_index_history.py --start-year 2019 --incremental --max-minutes 8
+          fi
+
+      - name: 計算動能水溫、寬度背離、27 VIP 分點與 35 產業 RRG
+        run: python scripts/build_pulse.py --lab-dir _ext/lab --screener-dir _ext/screener
+
+      - name: 驗證輸出 JSON 體積上限與格式完整性
+        run: |
+          python -c "
+          import json, os
+          s = os.path.getsize('data/pulse_summary.json')
+          a = os.path.getsize('data/api/market_pulse_api.json')
+          assert s < 400*1024, f'pulse_summary.json too large: {s}'
+          assert a < 50*1024, f'market_pulse_api.json too large: {a}'
+          json.load(open('data/pulse_summary.json', encoding='utf-8'), parse_constant=lambda x: (_ for _ in ()).throw(ValueError(x)))
+          json.load(open('data/api/market_pulse_api.json', encoding='utf-8'), parse_constant=lambda x: (_ for _ in ()).throw(ValueError(x)))
+          print(f'JSON checks OK: summary={s}B, api={a}B')
+          "
+
+      - name: 提交更新資料（安全 rebase 防撞重試推送）
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data/
+          if git diff --staged --quiet; then
+            echo "今日無新資料變更"
+          else
+            git commit -m "data: 每日盤後更新動能水溫、VIP分點與資金輪動報表"
+            for i in 1 2 3; do
+              git pull --rebase --autostash origin main
+              git push && exit 0
+              sleep 4
+            done
+            exit 1
+          fi

@@ -1,0 +1,658 @@
+<!DOCTYPE html>
+<html lang="zh-Hant-TW" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="robots" content="noindex, nofollow, noarchive, nosnippet" />
+  <meta name="googlebot" content="noindex, nofollow, noarchive, nosnippet" />
+  <meta name="referrer" content="no-referrer" />
+  <meta name="color-scheme" content="dark light" />
+  <script>
+    (function () {
+      var mode = 'dark';
+      try {
+        var own = localStorage.getItem('tw_pulse_theme');
+        if (own === 'light' || own === 'dark') {
+          mode = own;
+        } else {
+          var sis = localStorage.getItem('tw_v25_theme');
+          if (sis === 'light' || sis === 'dark') mode = sis;
+        }
+      } catch (_e) {}
+      var root = document.documentElement;
+      if (mode === 'light') root.classList.remove('dark');
+      else root.classList.add('dark');
+      var meta = document.querySelector('meta[name="color-scheme"]');
+      if (meta) meta.setAttribute('content', mode === 'light' ? 'light' : 'dark');
+    })();
+  </script>
+  <title>台股動能水溫與資金輪動戰情室 v1.0｜tw-macro-pulse</title>
+  <meta name="theme-color" content="#050914" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="動能水溫" />
+  <link rel="manifest" href="manifest.json" />
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0%25' stop-color='%23f43f5e'/%3E%3Cstop offset='100%25' stop-color='%23f59e0b'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='64' height='64' rx='14' fill='url(%23g)'/%3E%3Cpolyline points='10 36 22 36 28 18 36 46 42 28 48 36 54 36' fill='none' stroke='white' stroke-width='5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E" />
+  <script src="https://cdn.tailwindcss.com/3.4.17"></script>
+  <script>
+    tailwind.config = {
+      darkMode: 'class',
+      theme: {
+        extend: {
+          fontFamily: {
+            sans: ['Inter', '"Noto Sans TC"', '"PingFang TC"', '"Microsoft JhengHei"', 'system-ui', 'sans-serif'],
+            mono: ['"JetBrains Mono"', 'ui-monospace', 'SFMono-Regular', 'Menlo', 'monospace'],
+          },
+        },
+      },
+    };
+  </script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+  <script src="https://unpkg.com/lucide@0.460.0/dist/umd/lucide.min.js"></script>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --surface-page: #f4f6f9;
+      --surface-card: #ffffff;
+      --surface-subtle: #f8fafc;
+      --border-soft: rgba(15, 23, 42, 0.08);
+      --text-main: #0f172a;
+    }
+    :root:has(> head > meta[name="color-scheme"][content="dark"]) {
+      color-scheme: dark;
+    }
+    :root:has(> head > meta[name="color-scheme"][content="light"]) {
+      color-scheme: light;
+    }
+    html.dark {
+      color-scheme: dark;
+      --surface-page: #050914;
+      --surface-card: #0c1324;
+      --surface-subtle: #080e1d;
+      --border-soft: rgba(148, 163, 184, 0.12);
+      --text-main: #e2e8f0;
+    }
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      font-family: 'Inter', 'Noto Sans TC', 'PingFang TC', 'Microsoft JhengHei', system-ui, sans-serif;
+      background-color: var(--surface-page);
+      color: var(--text-main);
+      font-feature-settings: "tnum" 1, "cv02" 1, "cv03" 1;
+      -webkit-font-smoothing: antialiased;
+      overflow-x: clip;
+    }
+    .tabular-nums { font-variant-numeric: tabular-nums; }
+    .tw-up { color: #e11d48; }
+    .dark .tw-up { color: #fb7185; }
+    .tw-down { color: #059669; }
+    .dark .tw-down { color: #34d399; }
+    .tw-flat { color: #64748b; }
+    .dark .tw-flat { color: #94a3b8; }
+    .tw-up-bg { background-color: rgba(244, 63, 94, 0.12); color: #be123c; }
+    .dark .tw-up-bg { background-color: rgba(244, 63, 94, 0.18); color: #fda4af; }
+    .tw-down-bg { background-color: rgba(16, 185, 129, 0.12); color: #047857; }
+    .dark .tw-down-bg { background-color: rgba(16, 185, 129, 0.18); color: #6ee7b7; }
+    .tw-amber-bg { background-color: rgba(245, 158, 11, 0.14); color: #b45309; }
+    .dark .tw-amber-bg { background-color: rgba(245, 158, 11, 0.18); color: #fcd34d; }
+    .pulse-card {
+      background-color: var(--surface-card);
+      border: 1px solid var(--border-soft);
+      box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04), 0 6px 18px rgba(15, 23, 42, 0.03);
+    }
+    html.dark .pulse-card {
+      box-shadow: 0 1px 0 rgba(148, 163, 184, 0.05) inset, 0 10px 28px rgba(0, 0, 0, 0.32);
+    }
+    .scroll-thin::-webkit-scrollbar { height: 6px; width: 6px; }
+    .scroll-thin::-webkit-scrollbar-thumb { background: rgba(148, 163, 184, 0.35); border-radius: 9999px; }
+    .table-sticky {
+      border-collapse: separate;
+      border-spacing: 0;
+    }
+    .table-sticky th.sticky-col,
+    .table-sticky td.sticky-col {
+      position: sticky;
+      left: 0;
+      z-index: 2;
+      background-color: var(--surface-card);
+      border-right: 1px solid var(--border-soft);
+    }
+    .table-sticky thead th {
+      position: sticky;
+      top: 0;
+      z-index: 3;
+      background-color: var(--surface-card);
+    }
+    .table-sticky thead th.sticky-col {
+      z-index: 4;
+    }
+    /* Native dialog modal scroll containment (Modern Web Guidance) */
+    dialog:modal {
+      overscroll-behavior: contain;
+      background-color: var(--surface-card);
+      color: var(--text-main);
+      border: 1px solid var(--border-soft);
+    }
+    dialog::backdrop {
+      overflow: hidden;
+      overscroll-behavior: contain;
+      background: rgba(2, 6, 23, 0.68);
+      backdrop-filter: blur(4px);
+    }
+    dialog:not([open]) { display: none; }
+    details > summary {
+      list-style: none;
+      cursor: pointer;
+    }
+    details > summary::-webkit-details-marker { display: none; }
+    details > summary::before {
+      content: "▸ ";
+      display: inline-block;
+      transition: transform 0.16s ease;
+    }
+    details[open] > summary::before {
+      content: "▾ ";
+    }
+    .temp-track {
+      background: linear-gradient(90deg, #0ea5e9 0%, #10b981 28%, #f59e0b 55%, #f43f5e 80%, #be123c 100%);
+    }
+    button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible, summary:focus-visible {
+      outline: 2px solid rgba(244, 63, 94, 0.6);
+      outline-offset: 2px;
+    }
+    section[id] { scroll-margin-top: 112px; }
+  </style>
+</head>
+<body class="min-h-screen antialiased transition-colors duration-200">
+
+  <!-- 統一生態切換列 ＋ 頂部導覽 -->
+  <header class="sticky top-0 z-30 border-b border-slate-200/80 dark:border-slate-800/80 bg-white/90 dark:bg-slate-950/90 backdrop-blur-md">
+    <!-- Ecosystem Switcher Bar -->
+    <div class="border-b border-slate-200/70 dark:border-slate-800/70 bg-slate-100/80 dark:bg-slate-900/70">
+      <div class="max-w-7xl mx-auto px-3 sm:px-6 py-1.5 flex items-center justify-between gap-2">
+        <nav aria-label="台股生態系切換" class="flex items-center gap-1.5 min-w-0 overflow-x-auto scroll-thin whitespace-nowrap text-xs">
+          <a href="https://traderdreamk.github.io/tw-stock-screener/"
+             target="_blank" rel="noopener noreferrer"
+             class="px-2.5 py-1 rounded-full border border-slate-300/70 dark:border-slate-700/80 bg-white/80 dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 font-medium transition shrink-0">
+            📡 盤後選股
+          </a>
+          <a href="https://traderdreamk.github.io/tw-backtest-lab/"
+             target="_blank" rel="noopener noreferrer"
+             class="px-2.5 py-1 rounded-full border border-slate-300/70 dark:border-slate-700/80 bg-white/80 dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 font-medium transition shrink-0">
+            🧪 回測實驗室
+          </a>
+          <span aria-current="page"
+                class="px-2.5 py-1 rounded-full bg-rose-600 text-white font-semibold shadow-sm shrink-0">
+            🌡️ 動能水溫與輪動
+          </span>
+        </nav>
+        <div class="flex items-center gap-2 shrink-0">
+          <span id="dataStatusBadge" class="hidden sm:inline-flex text-[11px] font-mono px-2 py-0.5 rounded-full bg-slate-200/80 dark:bg-slate-800 text-slate-600 dark:text-slate-300 whitespace-nowrap">載入中...</span>
+          <button id="themeToggleBtn" type="button" aria-label="切換深淺色主題"
+                  class="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-medium bg-white dark:bg-slate-800 border border-slate-300/70 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700 transition whitespace-nowrap">
+            <span id="themeIcon">☀️ 淺色</span>
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Brand + Quick Jump Nav -->
+    <div class="max-w-7xl mx-auto px-3 sm:px-6 py-2.5 flex flex-wrap items-center justify-between gap-2">
+      <div class="flex items-center gap-2.5 min-w-0">
+        <div class="w-8 h-8 rounded-xl bg-gradient-to-br from-rose-500 to-amber-500 text-white flex items-center justify-center shrink-0 shadow-sm" aria-hidden="true">
+          <i data-lucide="activity" class="w-4 h-4"></i>
+        </div>
+        <div class="min-w-0">
+          <h1 class="text-sm sm:text-base font-bold tracking-tight truncate">
+            台股動能水溫與資金輪動戰情室
+            <span class="ml-1 text-[11px] font-mono font-semibold px-1.5 py-0.5 rounded bg-rose-500/15 text-rose-600 dark:text-rose-300">v1.0</span>
+          </h1>
+          <p id="headerMetaText" class="text-[11px] text-slate-500 dark:text-slate-400 truncate">動能鎖漲盤後作戰水溫計 · 35 產業 RRG · 27 VIP 分點三派系</p>
+        </div>
+      </div>
+
+      <nav aria-label="戰情室章節導覽" class="flex items-center gap-1 overflow-x-auto scroll-thin max-w-full whitespace-nowrap text-xs pb-0.5">
+        <a href="#sec-playbook" class="px-2.5 py-1 rounded-lg hover:bg-slate-200/70 dark:hover:bg-slate-800 font-medium transition">作戰劇本</a>
+        <a href="#sec-sentiment" class="px-2.5 py-1 rounded-lg hover:bg-slate-200/70 dark:hover:bg-slate-800 font-medium transition">情緒週期</a>
+        <a href="#sec-breadth" class="px-2.5 py-1 rounded-lg hover:bg-slate-200/70 dark:hover:bg-slate-800 font-medium transition">寬度背離</a>
+        <a href="#sec-vip" class="px-2.5 py-1 rounded-lg hover:bg-slate-200/70 dark:hover:bg-slate-800 font-medium transition">VIP分點</a>
+        <a href="#sec-rrg" class="px-2.5 py-1 rounded-lg hover:bg-slate-200/70 dark:hover:bg-slate-800 font-medium transition">RRG輪動</a>
+        <a href="#sec-macro" class="px-2.5 py-1 rounded-lg hover:bg-slate-200/70 dark:hover:bg-slate-800 font-medium transition">籌碼美股</a>
+        <a href="#sec-events" class="px-2.5 py-1 rounded-lg hover:bg-slate-200/70 dark:hover:bg-slate-800 font-medium transition">事件日曆</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="max-w-7xl mx-auto px-3 sm:px-6 py-4 sm:py-6 space-y-6">
+
+    <!-- ==================== 模組 1A：30 秒明日作戰劇本卡 ==================== -->
+    <section id="sec-playbook" class="pulse-card rounded-2xl p-4 sm:p-5 space-y-4">
+      <div class="flex flex-wrap items-start justify-between gap-4">
+        <div class="space-y-2 flex-1 min-w-[260px]">
+          <div class="flex flex-wrap items-center gap-2 text-xs">
+            <span class="font-semibold text-slate-500 dark:text-slate-400">30 秒明日作戰劇本</span>
+            <span id="playbookDateBadge" class="font-mono px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300">—</span>
+            <span id="labRegimeBadge" class="px-2 py-0.5 rounded bg-sky-500/15 text-sky-700 dark:text-sky-300 font-medium">實驗室狀態：—</span>
+            <span id="indexSourceBadge" class="px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 text-[11px]">指數來源：—</span>
+          </div>
+
+          <div class="flex flex-wrap items-baseline gap-3">
+            <div class="flex items-baseline gap-1.5">
+              <span id="playbookTempVal" class="text-4xl sm:text-5xl font-bold tabular-nums tracking-tight">—</span>
+              <span class="text-sm text-slate-500 dark:text-slate-400">/ 100</span>
+            </div>
+            <span id="playbookStageBadge" class="px-3 py-1 rounded-full text-sm sm:text-base font-bold bg-slate-200 dark:bg-slate-800">計算中</span>
+            <span id="playbookDeltaBadge" class="text-xs font-mono font-semibold tw-flat">5日變化 —</span>
+          </div>
+
+          <!-- 0-100 溫度計進度條 -->
+          <div class="max-w-md space-y-1">
+            <div class="relative h-2.5 rounded-full temp-track overflow-hidden">
+              <div id="playbookTempMarker" class="absolute top-0 bottom-0 w-1 bg-white shadow ring-1 ring-slate-900/60" style="left: 50%;"></div>
+            </div>
+            <div class="flex justify-between text-[10px] text-slate-500 dark:text-slate-400 font-mono">
+              <span>0 冰點</span><span>28 啟動</span><span>58 主升</span><span>76 高潮</span><span>100</span>
+            </div>
+          </div>
+
+          <p id="playbookAdviceText" class="text-sm sm:text-base font-medium leading-relaxed text-slate-800 dark:text-slate-100 pt-1">
+            正在載入最新盤後動能與資金輪動數據…
+          </p>
+        </div>
+
+        <!-- 明日必盯 Top 3 主流族群 -->
+        <div class="w-full lg:w-80 shrink-0 rounded-xl bg-slate-50 dark:bg-slate-900/80 border border-slate-200/80 dark:border-slate-800 p-3.5 space-y-2.5">
+          <div class="flex items-center justify-between">
+            <h2 class="text-xs font-bold text-slate-600 dark:text-slate-300">明日必盯 Top 3 主流族群</h2>
+            <span class="text-[11px] text-slate-400">點選看領頭羊</span>
+          </div>
+          <div id="top3FocusContainer" class="space-y-2"></div>
+        </div>
+      </div>
+
+      <!-- 今日異常排雷紅燈彙整 -->
+      <div id="playbookAlertsWrap" class="space-y-2"></div>
+
+      <!-- 白箱得分拆解折疊區 -->
+      <details id="scoreBreakdownDetails" class="rounded-xl bg-slate-50/90 dark:bg-slate-900/60 border border-slate-200/80 dark:border-slate-800 px-3.5 py-2.5">
+        <summary class="text-xs sm:text-sm font-semibold text-slate-700 dark:text-slate-200 select-none">
+          展開白箱動能水溫計分拆解（5 大因子・權重合計 100%，絕非黑箱）
+        </summary>
+        <div class="mt-3 overflow-x-auto scroll-thin" role="region" tabindex="0" aria-label="動能水溫白箱計分拆解表">
+          <table class="w-full text-xs text-left min-w-[520px]">
+            <thead>
+              <tr class="border-b border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400">
+                <th class="py-1.5 px-2">因子</th>
+                <th class="py-1.5 px-2 text-right">權重</th>
+                <th class="py-1.5 px-2">當日實測數值</th>
+                <th class="py-1.5 px-2 text-right">單項分數 (0–100)</th>
+                <th class="py-1.5 px-2 text-right">加權得分</th>
+              </tr>
+            </thead>
+            <tbody id="scoreBreakdownBody" class="divide-y divide-slate-200/60 dark:divide-slate-800/70 font-mono"></tbody>
+          </table>
+        </div>
+      </details>
+    </section>
+
+    <!-- ==================== 模組 1B：短線情緒週期儀表板 ==================== -->
+    <section id="sec-sentiment" class="space-y-4">
+      <div class="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 class="text-base sm:text-lg font-bold">短線情緒週期與「昨日漲停 → 今日賺錢效應」</h2>
+          <p class="text-xs text-slate-500 dark:text-slate-400">嚴格排除 00* ETF、新上市櫃前 5 日與無官方參考價除權息股，採台股 6 級距升降單位精準判定</p>
+        </div>
+        <div id="sentimentRangePills" class="inline-flex rounded-xl bg-slate-200/80 dark:bg-slate-900 p-1 gap-1 text-xs" role="group" aria-label="切換時間週期">
+          <button type="button" data-range="60" class="range-btn px-3 py-1 rounded-lg font-semibold transition">近 60 日</button>
+          <button type="button" data-range="120" class="range-btn px-3 py-1 rounded-lg font-semibold transition">近 120 日</button>
+          <button type="button" data-range="long" class="range-btn px-3 py-1 rounded-lg font-semibold transition">6年長週期</button>
+        </div>
+      </div>
+
+      <div id="longLoadNotice" class="hidden rounded-xl border border-sky-200 dark:border-sky-800 bg-sky-50/70 dark:bg-sky-950/40 px-3.5 py-2 text-xs text-sky-700 dark:text-sky-300"></div>
+
+      <!-- 情緒 KPI 條 -->
+      <div id="sentimentKpiGrid" class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5"></div>
+
+      <!-- 雙圖表：漲跌停＆炸板鎖板率 + 昨漲停今日溢價/報酬 -->
+      <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        <div class="pulse-card rounded-2xl p-4 space-y-2">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <h3 class="text-sm font-bold">漲停 / 跌停 / 炸板家數與封板率 (%)</h3>
+            <span class="text-[11px] text-slate-400">紅柱漲停・綠柱跌停・琥珀炸板・藍線鎖板率</span>
+          </div>
+          <div class="relative h-64 sm:h-72 w-full">
+            <canvas id="sentimentChart"></canvas>
+          </div>
+        </div>
+        <div class="pulse-card rounded-2xl p-4 space-y-2">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <h3 class="text-sm font-bold">昨日漲停 → 今日溢價 / 收盤均報 (含 5 日平滑)</h3>
+            <span class="text-[11px] text-slate-400">正值代表隔日接力賺錢效應健康</span>
+          </div>
+          <div class="relative h-64 sm:h-72 w-full">
+            <canvas id="profitEffectChart"></canvas>
+          </div>
+        </div>
+      </div>
+
+      <!-- 連板空間高度 ＋ 6 年歷史校準表 -->
+      <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        <div class="pulse-card rounded-2xl p-4 space-y-2.5">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 class="text-sm font-bold">今日連板空間梯隊與強勢漲停股</h3>
+              <p class="text-[11px] text-slate-500 dark:text-slate-400">點選代號直接跳轉盤後選股主站檢視個股明細</p>
+            </div>
+            <span id="streakSummaryBadge" class="text-xs font-mono px-2 py-0.5 rounded bg-rose-500/15 text-rose-600 dark:text-rose-300">—</span>
+          </div>
+          <div class="overflow-x-auto scroll-thin" role="region" tabindex="0" aria-label="今日連板空間梯隊表">
+            <table class="table-sticky w-full text-xs text-left min-w-[460px]">
+              <thead>
+                <tr class="border-b border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400">
+                  <th class="sticky-col py-2 px-2">代號 / 名稱</th>
+                  <th class="py-2 px-2 text-center">連板</th>
+                  <th class="py-2 px-2">族群</th>
+                  <th class="py-2 px-2 text-right">收盤價</th>
+                  <th class="py-2 px-2 text-right">成交額(億)</th>
+                  <th class="py-2 px-2 text-right">RS</th>
+                </tr>
+              </thead>
+              <tbody id="streakLeadersBody" class="divide-y divide-slate-100 dark:divide-slate-800/70"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="pulse-card rounded-2xl p-4 space-y-2.5">
+          <div>
+            <h3 class="text-sm font-bold">6 年歷史校準：各情緒階段漲停股後續表現</h3>
+            <p class="text-[11px] text-slate-500 dark:text-slate-400">以歷史真實資料校準盤感（T+3 採除權息前向還原報酬）</p>
+          </div>
+          <div class="overflow-x-auto scroll-thin" role="region" tabindex="0" aria-label="各情緒階段歷史校準表">
+            <table class="table-sticky w-full text-xs text-left min-w-[520px]">
+              <thead>
+                <tr class="border-b border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400">
+                  <th class="sticky-col py-2 px-2">情緒階段</th>
+                  <th class="py-2 px-2 text-right">天數(佔比)</th>
+                  <th class="py-2 px-2 text-right">T+1 開盤溢價</th>
+                  <th class="py-2 px-2 text-right">T+1 收盤均報</th>
+                  <th class="py-2 px-2 text-right">悶殺率</th>
+                  <th class="py-2 px-2 text-right">T+3 均報 / 勝率</th>
+                </tr>
+              </thead>
+              <tbody id="stageCalibBody" class="divide-y divide-slate-100 dark:divide-slate-800/70 font-mono"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== 模組 2：市場寬度・拉積盤背離 ＆ 量能當沖溫度 ==================== -->
+    <section id="sec-breadth" class="space-y-4">
+      <div>
+        <h2 class="text-base sm:text-lg font-bold">市場寬度・拉積盤背離偵測 ＆ 量能當沖溫度</h2>
+        <p class="text-xs text-slate-500 dark:text-slate-400">均線（5/20/60MA）與 60 日新高／新低皆套用官方除權息減資前向還原；當沖缺值日誠實留空不補零</p>
+      </div>
+
+      <!-- 拉積盤背離警報橫幅 -->
+      <div id="divergenceBanner" class="rounded-2xl border px-4 py-3 text-xs sm:text-sm"></div>
+
+      <!-- 寬度 & 量能 KPI -->
+      <div id="breadthKpiGrid" class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5"></div>
+
+      <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        <div class="pulse-card rounded-2xl p-4 space-y-2.5">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <h3 class="text-sm font-bold">上市 (TWSE) vs 上櫃 (OTC) 雙軌寬度</h3>
+            <div id="breadthModePills" class="inline-flex rounded-lg bg-slate-200/80 dark:bg-slate-800 p-0.5 gap-0.5 text-[11px]">
+              <button type="button" data-bmode="ma20" class="bmode-btn px-2 py-1 rounded-md font-semibold transition">20MA寬度</button>
+              <button type="button" data-bmode="ma560" class="bmode-btn px-2 py-1 rounded-md font-semibold transition">5/60MA</button>
+              <button type="button" data-bmode="adl" class="bmode-btn px-2 py-1 rounded-md font-semibold transition">騰落線ADL</button>
+              <button type="button" data-bmode="nhnl" class="bmode-btn px-2 py-1 rounded-md font-semibold transition">60日高低</button>
+            </div>
+          </div>
+          <div class="relative h-64 sm:h-72 w-full">
+            <canvas id="breadthChart"></canvas>
+          </div>
+        </div>
+
+        <div class="pulse-card rounded-2xl p-4 space-y-2.5">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <h3 class="text-sm font-bold">全市場成交額（億元）與平均當沖比 (%)</h3>
+            <span id="dtPctileBadge" class="text-[11px] font-mono px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">當沖百分位 —</span>
+          </div>
+          <div class="relative h-64 sm:h-72 w-full">
+            <canvas id="volumeDtChart"></canvas>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== 模組 3：27 家 VIP 分點總體溫度計 ==================== -->
+    <section id="sec-vip" class="space-y-4">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h2 class="text-base sm:text-lg font-bold">27 家 VIP 分點總體溫度計（獨家籌碼派系雷達）</h2>
+          <p class="text-xs text-slate-500 dark:text-slate-400">排除 00* ETF；對齊主站權威三派系（外資 5、波段 3：凱基信義／凱基三多／富邦新店、隔日沖 19），重押門檻 ≥ 500 張</p>
+        </div>
+        <span id="vipCoverageBadge" class="text-xs font-mono px-2.5 py-1 rounded-full bg-slate-200/80 dark:bg-slate-800 text-slate-700 dark:text-slate-200">已累積 — 交易日</span>
+      </div>
+
+      <!-- 明日早盤倒貨賣壓警報 -->
+      <div id="vipDumpBanner" class="rounded-2xl border px-4 py-3 text-xs sm:text-sm"></div>
+
+      <!-- 三派系摘要卡 -->
+      <div id="vipFactionCards" class="grid grid-cols-1 md:grid-cols-3 gap-3"></div>
+
+      <!-- VIP 逐日走勢圖 -->
+      <div class="pulse-card rounded-2xl p-4 space-y-2.5">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <h3 class="text-sm font-bold">三大派系逐日動向曲線</h3>
+          <div id="vipModePills" class="inline-flex rounded-lg bg-slate-200/80 dark:bg-slate-800 p-0.5 gap-0.5 text-xs">
+            <button type="button" data-vmode="net" class="vmode-btn px-2.5 py-1 rounded-md font-semibold transition">淨買賣超(億)</button>
+            <button type="button" data-vmode="heavy" class="vmode-btn px-2.5 py-1 rounded-md font-semibold transition">重押檔數(≥500張)</button>
+          </div>
+        </div>
+        <div class="relative h-64 sm:h-72 w-full">
+          <canvas id="vipFactionChart"></canvas>
+        </div>
+      </div>
+
+      <!-- 派系砲火產業對照表 -->
+      <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        <div class="pulse-card rounded-2xl p-4 space-y-2.5">
+          <h3 class="text-sm font-bold tw-up">波段＋外資 VIP（8 家）今日掃貨 Top 5 產業</h3>
+          <div id="vipSmartSectorsBody" class="space-y-2"></div>
+        </div>
+        <div class="pulse-card rounded-2xl p-4 space-y-2.5">
+          <h3 class="text-sm font-bold text-amber-600 dark:text-amber-300">隔日沖大軍（19 家）今日掃貨 Top 5 產業</h3>
+          <div id="vipDtSectorsBody" class="space-y-2"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== 模組 4：35 官方產業 RRG 四象限 ＋ 主線 vs 電風扇 ==================== -->
+    <section id="sec-rrg" class="space-y-4">
+      <div class="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 class="text-base sm:text-lg font-bold">族群資金輪動 RRG 四象限 ＋「主線 vs 電風扇」指數</h2>
+          <p class="text-xs text-slate-500 dark:text-slate-400">點選圖中泡泡或下方列表任一產業，即刻展開該產業資金流向與 Top 8 領頭羊明細</p>
+        </div>
+        <div class="flex flex-wrap items-center gap-2 text-xs">
+          <div id="rrgHorizonPills" class="inline-flex rounded-lg bg-slate-200/80 dark:bg-slate-800 p-0.5 gap-0.5">
+            <button type="button" data-rmode="short5" class="rmode-btn px-2.5 py-1 rounded-md font-semibold transition">5日短線</button>
+            <button type="button" data-rmode="swing20" class="rmode-btn px-2.5 py-1 rounded-md font-semibold transition">20日波段</button>
+          </div>
+          <label class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 cursor-pointer">
+            <input id="showSmallSectorsChk" type="checkbox" class="accent-rose-500 w-3.5 h-3.5" />
+            <span>含極小產業(&lt;5檔)</span>
+          </label>
+        </div>
+      </div>
+
+      <!-- 主線集中度 vs 電風扇指數列 -->
+      <div id="mainlineBar" class="pulse-card rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3"></div>
+
+      <!-- 同網域唯讀自選／持股／自訂題材卡片（僅在偵測到本機主站資料時顯示） -->
+      <div id="personalEcoCard" class="hidden pulse-card rounded-2xl p-4 space-y-3 border-sky-500/30"></div>
+
+      <!-- RRG 四象限互動散佈圖 -->
+      <div class="pulse-card rounded-2xl p-4 space-y-2">
+        <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div class="flex flex-wrap items-center gap-3">
+            <span class="font-semibold text-rose-600 dark:text-rose-400">● 領先 Leading</span>
+            <span class="font-semibold text-sky-600 dark:text-sky-400">● 改善 Improving（首板埋伏區）</span>
+            <span class="font-semibold text-amber-600 dark:text-amber-400">● 轉弱 Weakening</span>
+            <span class="font-semibold text-emerald-600 dark:text-emerald-400">● 落後 Lagging</span>
+          </div>
+          <span class="text-slate-400">尾巴顯示近 5 期移動軌跡</span>
+        </div>
+        <div class="relative h-[360px] sm:h-[440px] w-full">
+          <canvas id="rrgChart"></canvas>
+        </div>
+      </div>
+
+      <!-- 35 產業輪動排行榜 -->
+      <div class="pulse-card rounded-2xl p-4 space-y-2.5">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <h3 class="text-sm font-bold">官方產業資金與輪動明細表</h3>
+          <select id="sectorSortSelect" aria-label="產業表排序方式"
+                  class="text-xs px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900">
+            <option value="avg_pct">依平均漲幅排序</option>
+            <option value="lu_cnt">依漲停家數排序</option>
+            <option value="vip_smart">依波段＋外資VIP排序</option>
+            <option value="turnover_share">依成交比重排序</option>
+          </select>
+        </div>
+        <div class="overflow-x-auto scroll-thin" role="region" tabindex="0" aria-label="官方產業輪動排行表">
+          <table class="table-sticky w-full text-xs text-left min-w-[700px]">
+            <thead>
+              <tr class="border-b border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400">
+                <th class="sticky-col py-2 px-2">產業名稱</th>
+                <th class="py-2 px-2 text-center">RRG 象限</th>
+                <th class="py-2 px-2 text-right">平均漲幅</th>
+                <th class="py-2 px-2 text-right">漲停/炸板</th>
+                <th class="py-2 px-2 text-right">成交比重</th>
+                <th class="py-2 px-2 text-right">法人淨額(億)</th>
+                <th class="py-2 px-2 text-right">波段+外資VIP</th>
+                <th class="py-2 px-2 text-right">隔日沖VIP</th>
+              </tr>
+            </thead>
+            <tbody id="sectorTableBody" class="divide-y divide-slate-100 dark:divide-slate-800/70"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== 模組 5：盤前 60 秒美股對照 ＋ 多年度籌碼水位 ==================== -->
+    <section id="sec-macro" class="space-y-4">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h2 class="text-base sm:text-lg font-bold">08:30 盤前 60 秒美股對照 ＋ 多年度籌碼水位</h2>
+          <p class="text-xs text-slate-500 dark:text-slate-400">即時非同步讀取主站隔夜美股快照（5 秒逾時自動降級本地快取）；期權與散戶指標誠實標示累積天數</p>
+        </div>
+        <span id="usMacroUpdateBadge" class="text-[11px] font-mono px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400">美股來源：本地快取</span>
+      </div>
+
+      <!-- 美股 9 檔卡片 -->
+      <div id="usMarketGrid" class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-9 gap-2"></div>
+
+      <!-- 跳空開高歷史統計 -->
+      <div id="openGapStatsBox" class="pulse-card rounded-2xl p-4 space-y-2.5"></div>
+
+      <!-- 總經期權累積狀態條 ＋ 籌碼水位圖 -->
+      <div class="pulse-card rounded-2xl p-4 space-y-3">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 class="text-sm font-bold">籌碼與期權水位儀表板</h3>
+            <p id="macroCoverageNote" class="text-[11px] text-slate-500 dark:text-slate-400">樣本不足 60 個交易日之欄位不顯示多年度百分位，絕不造假補零</p>
+          </div>
+          <div id="macroModePills" class="inline-flex rounded-lg bg-slate-200/80 dark:bg-slate-800 p-0.5 gap-0.5 text-xs overflow-x-auto max-w-full whitespace-nowrap">
+            <button type="button" data-mmode="inst" class="mmode-btn px-2.5 py-1 rounded-md font-semibold transition">法人與融資</button>
+            <button type="button" data-mmode="futures" class="mmode-btn px-2.5 py-1 rounded-md font-semibold transition">外資期貨/十大特法</button>
+            <button type="button" data-mmode="retail" class="mmode-btn px-2.5 py-1 rounded-md font-semibold transition">散戶多空比/選擇權</button>
+          </div>
+        </div>
+        <div id="macroCoveragePills" class="flex flex-wrap gap-1.5 text-[11px]"></div>
+        <div class="relative h-64 sm:h-72 w-full">
+          <canvas id="chipMacroChart"></canvas>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== 模組 6：2026–2027 台股重大事件避雷日曆 ==================== -->
+    <section id="sec-events" class="space-y-4">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h2 class="text-base sm:text-lg font-bold">2026–2027 台股重大事件避雷日曆</h2>
+          <p class="text-xs text-slate-500 dark:text-slate-400">台指期結算（遇假日順延）、10 日營收截止、季報死線、MSCI 季度調整尾盤爆量、FOMC 與國定休市日</p>
+        </div>
+        <select id="eventTypeFilter" aria-label="篩選事件類型"
+                class="text-xs px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900">
+          <option value="all">全部事件類型</option>
+          <option value="futures_settlement">台指期結算</option>
+          <option value="msci">MSCI 調整</option>
+          <option value="fomc">美國 FOMC</option>
+          <option value="earnings">財報死線</option>
+          <option value="revenue">10日營收</option>
+          <option value="holiday">休市連假</option>
+        </select>
+      </div>
+
+      <!-- 未來 14 天高亮倒數卡 -->
+      <div id="upcomingEventsGrid" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5"></div>
+
+      <!-- 完整可篩選日曆（折疊預設收合，避免手機頁面過長） -->
+      <details class="pulse-card rounded-2xl p-4">
+        <summary class="text-xs sm:text-sm font-semibold text-slate-700 dark:text-slate-200 select-none">
+          展開 2026–2027 完整重大事件表
+        </summary>
+        <div class="mt-3 overflow-x-auto scroll-thin max-h-96" role="region" tabindex="0" aria-label="2026–2027 重大事件日曆表">
+          <table class="table-sticky w-full text-xs text-left min-w-[540px]">
+            <thead>
+              <tr class="border-b border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400">
+                <th class="sticky-col py-2 px-2">日期</th>
+                <th class="py-2 px-2">類型</th>
+                <th class="py-2 px-2">事件</th>
+                <th class="py-2 px-2">作戰提醒</th>
+                <th class="py-2 px-2 text-right">倒數</th>
+              </tr>
+            </thead>
+            <tbody id="eventsTableBody" class="divide-y divide-slate-100 dark:divide-slate-800/70"></tbody>
+          </table>
+        </div>
+      </details>
+    </section>
+
+    <!-- 客觀研究聲明 -->
+    <footer class="pulse-card rounded-2xl px-4 py-3 text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+      <strong class="text-slate-700 dark:text-slate-300">誠實量化與風險聲明：</strong>
+      本站為個人自用純靜態台股量化工具，僅提供歷史統計與盤後籌碼輪動觀察，不構成任何投資建議。
+      所有漲跌停／炸板／連板判定均以台灣官方 6 級距升降單位與官方除權息減資參考價校正；歷史樣本涵蓋現存掛牌個股，可能存在倖存者偏差；
+      期權／十大特定法人／大小微台散戶指標依累積進度誠實顯示有效天數，樣本不足 60 日絕不偽造百分位；
+      美股隔夜即時快照採唯讀背景讀取，失敗時靜默降級回本地快取。
+    </footer>
+  </main>
+
+  <!-- 原生 <dialog> 族群領頭羊展開抽屜 -->
+  <dialog id="sectorDrawer" closedby="any" aria-labelledby="sectorDrawerTitle"
+          class="rounded-2xl w-[min(94vw,680px)] max-h-[88vh] p-0 shadow-2xl overflow-hidden">
+    <div class="p-4 sm:p-5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3">
+      <div>
+        <h2 id="sectorDrawerTitle" class="text-base sm:text-lg font-bold">族群明細</h2>
+        <p id="sectorDrawerSub" class="text-xs text-slate-500 dark:text-slate-400">—</p>
+      </div>
+      <form method="dialog">
+        <button type="submit" aria-label="關閉族群明細"
+                class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-200 dark:bg-slate-800 hover:bg-slate-300 dark:hover:bg-slate-700 transition">
+          關閉 ✕
+        </button>
+      </form>
+    </div>
+    <div id="sectorDrawerBody" class="p-4 sm:p-5 space-y-4 overflow-y-auto max-h-[72vh] scroll-thin"></div>
+  </dialog>
+
+  <script src="assets/demo_bundle.js"></script>
+  <script src="assets/app.js"></script>
+</body>
+</html>
