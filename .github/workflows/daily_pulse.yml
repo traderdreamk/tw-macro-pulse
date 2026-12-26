@@ -1,4 +1,4 @@
-name: 每日盤後動能水溫更新 (Daily Pulse Sync v1.1)
+name: 每日盤後動能水溫更新 (Daily Pulse Sync v2.0)
 
 on:
   schedule:
@@ -45,20 +45,75 @@ jobs:
           fetch-depth: 1
           path: _ext/screener
 
+      - name: 淺抓姊妹站 tw-fundamental-lab（唯讀）
+        uses: actions/checkout@v4
+        with:
+          repository: traderdreamk/tw-fundamental-lab
+          ref: main
+          fetch-depth: 1
+          path: _ext/fund
+
       - name: 設定 Python 環境
         uses: actions/setup-python@v5
         with:
           python-version: '3.11'
 
+      - name: 檢查台灣休市日與上游新交易日（休市自動跳過杜絕空 Commit）
+        id: gate
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "Manual dispatch: always run."
+            echo "should_run=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          python - <<'PY'
+          import gzip, json, os, sys
+          from datetime import datetime, timedelta, timezone
+          from pathlib import Path
+          sys.path.insert(0, "scripts")
+          from build_pulse import TW_MARKET_HOLIDAYS
+
+          today_tw = datetime.now(timezone(timedelta(hours=8))).strftime("%Y-%m-%d")
+          if today_tw in TW_MARKET_HOLIDAYS:
+              print(f"Skip: {today_tw} is a Taiwan market holiday.")
+              with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fp:
+                  fp.write("should_run=false\n")
+              raise SystemExit(0)
+
+          lab_dates = set()
+          for p in sorted(Path("_ext/lab/data/history").glob("20*.json.gz"))[-2:]:
+              with gzip.open(p, "rt", encoding="utf-8") as fp:
+                  obj = json.load(fp)
+              lab_dates.update((obj.get("days") or {}).keys())
+          latest_lab = max(lab_dates) if lab_dates else ""
+
+          cur_dt = ""
+          sum_p = Path("data/pulse_summary.json")
+          if sum_p.exists():
+              cur_dt = str(json.loads(sum_p.read_text(encoding="utf-8")).get("trade_date") or "")
+
+          if not latest_lab or (cur_dt and latest_lab <= cur_dt):
+              print(f"Skip: no newer lab trading date (lab={latest_lab}, current={cur_dt}).")
+              should = "false"
+          else:
+              print(f"Run: new trading date detected (lab={latest_lab} > current={cur_dt}).")
+              should = "true"
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fp:
+              fp.write(f"should_run={should}\n")
+          PY
+
       - name: 設定 Node.js 環境
+        if: steps.gate.outputs.should_run == 'true'
         uses: actions/setup-node@v4
         with:
           node-version: '20'
 
       - name: 安裝 Python 相依套件
+        if: steps.gate.outputs.should_run == 'true'
         run: pip install -r requirements.txt
 
       - name: 執行前後端自動化單元測試（通過後才更新資料）
+        if: steps.gate.outputs.should_run == 'true'
         run: |
           python -m py_compile scripts/*.py tests/*.py
           python -m unittest discover -s tests -v
@@ -67,6 +122,7 @@ jobs:
           node --test tests/test_frontend.mjs
 
       - name: 增量更新官方 TWSE/TPEx 加權與櫃買指數日線
+        if: steps.gate.outputs.should_run == 'true'
         run: |
           if [ "${{ inputs.full_index_backfill }}" = "true" ]; then
             python scripts/fetch_index_history.py --start-year 2019 --full --max-minutes 10
@@ -74,10 +130,16 @@ jobs:
             python scripts/fetch_index_history.py --start-year 2019 --incremental --max-minutes 8
           fi
 
-      - name: 計算動能水溫、寬度背離、27 VIP 分點與 35 產業 RRG
-        run: python scripts/build_pulse.py --lab-dir _ext/lab --screener-dir _ext/screener
+      - name: 日常官方 API 增量同步（融資維持率 / TAIFEX OpenAPI / 美股近 10 日）
+        if: steps.gate.outputs.should_run == 'true'
+        run: python scripts/backfill_macro.py --daily-incremental --lab-dir _ext/lab
+
+      - name: 計算動能水溫 v2.0、微結構、純14 VIP、35產業與25次題材RRG
+        if: steps.gate.outputs.should_run == 'true'
+        run: python scripts/build_pulse.py --lab-dir _ext/lab --screener-dir _ext/screener --fund-dir _ext/fund
 
       - name: 驗證輸出 JSON 體積上限與格式完整性
+        if: steps.gate.outputs.should_run == 'true'
         run: |
           python -c "
           import json, os
@@ -87,10 +149,11 @@ jobs:
           assert a < 50*1024, f'market_pulse_api.json too large: {a}'
           json.load(open('data/pulse_summary.json', encoding='utf-8'), parse_constant=lambda x: (_ for _ in ()).throw(ValueError(x)))
           json.load(open('data/api/market_pulse_api.json', encoding='utf-8'), parse_constant=lambda x: (_ for _ in ()).throw(ValueError(x)))
-          print(f'JSON checks OK: summary={s}B, api={a}B')
+          print(f'JSON checks OK: summary={s}B ({s/1024:.1f}KB), api={a}B ({a/1024:.1f}KB)')
           "
 
       - name: 提交更新資料（安全 rebase 防撞重試推送）
+        if: steps.gate.outputs.should_run == 'true'
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
@@ -98,7 +161,7 @@ jobs:
           if git diff --staged --quiet; then
             echo "今日無新資料變更"
           else
-            git commit -m "data: 每日盤後更新動能水溫、VIP分點與資金輪動報表"
+            git commit -m "data: 每日盤後更新動能水溫 v2.0、維持率、純14 VIP與次題材RRG"
             for i in 1 2 3; do
               git pull --rebase --autostash origin main
               git push && exit 0

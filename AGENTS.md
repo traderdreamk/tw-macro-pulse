@@ -5,29 +5,34 @@
 ## 1. 專案定位與不可違背鐵律
 - **零成本純靜態架構**：永久維持 `$0/月`（Python + GitHub Actions + GitHub Pages），禁止引入付費 API、後端資料庫或需金鑰的外部服務。
 - **單一真實來源（唯讀複用姊妹站）**：
-  - 透過 `--lab-dir` / `--screener-dir` 讀取 `traderdreamk/tw-backtest-lab` 與 `traderdreamk/tw-stock-screener`；禁止將 `_ext/`、姊妹站檔案或 `__pycache__/` 提交進本專案。
+  - 透過 `--lab-dir` / `--screener-dir` / `--fund-dir` 唯讀讀取 `tw-backtest-lab`、`tw-stock-screener` 與 `tw-fundamental-lab`；禁止將 `_ext/`、姊妹站檔案或 `__pycache__/` 提交進本專案。
   - 禁止修改、刪除姊妹站任何檔案或瀏覽器 `localStorage` 鍵。
-- **嚴禁動到 `data/` 資料夾**：功能開發或修補 PR 不得手動竄改或偽造 `data/` 下之歷史與產出檔；所有數據一律由腳本實跑與排程維護。
+- **嚴禁手動竄改偽造 `data/`**：所有 `data/` 歷史與產出檔一律由腳本實跑（`fetch_index_history.py`、`backfill_macro.py`、`build_pulse.py`）與排程維護，嚴禁手工造假。
 - **誠實量化原則**：
   - 嚴格排除 `00*` ETF、停牌零價股與新上市櫃前 5 日無漲跌幅股；套用台灣官方 6 級距升降單位與官方除權息／減資 `ref_price`（無 `ref_price` 則跳過當日漲跌停計算）。
   - 均線（5/20/60MA）與 60 日新高/新低一律做除權息減資前向還原。
-  - 缺值嚴禁補零（當沖比缺失日留空、`macro_archive` 依實際累積日顯示，樣本不足 60 日絕不算多年度百分位）。
-  - 情緒水溫（0–100）採全白箱 5 因子拆解，權重合計 100%；空間高度採有效流動性連板（成交額 ≥ 0.5 億）。
-  - 情緒階段採 `temp_ema3`（`alpha=0.5`）＋硬性退潮閘門（跌停潮／大炸板集體悶殺）＋空頭大環境降階警示（`bear_override`）；Top 3 主流採 VIP 雙向評分並排除主力大賣 ≤ `-5 億` 產業。
+  - 缺值嚴禁補零（當沖比缺失日留空、崩盤無漲停日 `s_lock`/`s_profit` 計 `0` 而非 `50`、`macro_archive` 依實際累積日顯示，樣本不足 60 日絕不算多年度百分位；微台誠實標註起日 `2024-07-29`）。
+  - **純 14 家隔日沖口徑**：`dump_watchlist`、`dt_dump_alert`、`sector_battle.daytrade_top5` 與產業 `chip_tag` 全面排除 5 家券商總公司避險單；並排除單點法人異常對敲。
+  - 情緒階段採 `temp_ema3`（`alpha=0.5`）＋急殺／跌停潮／大炸板硬性退潮閘門＋高潮寬度檢核＋微幅遲滯緩衝＋統一 `bear_override`（`pct_ma20 < 38%` 或雙指數破月線）；6 年校準採每日等權平均並拆分正常與空頭環境。
+  - 25 條細分次題材透明標註為「編輯參考分類（非交易所官方分類）」。
+  - 2026/11/24 起法定整戶融資維持率追繳門檻已自 `130%` 調降至 `120%`，UI 須誠實註記。
 - **台灣視覺、隱私與資安規範**：
-  - 嚴格遵守台股色票（**紅漲／賺／買超、綠跌／賠／賣超**），預設深色自營交易室主題並支援淺色切換。
+  - 嚴格遵守台股色票（**紅漲／賺／買超、綠跌／賠／賣超**）；多頭籌碼訊號（如 `籌碼共振`／`承接洗盤`）採天藍色票，避免與台股跌勢綠色混淆。
+  - 預設深色自營交易室主題並支援淺色切換。
   - `localStorage` **僅允許寫入 `tw_pulse_*` 前綴鍵**（讀姊妹站 `tw_v25_theme`、`tw_v25_watchlist`、`tw_v37_holdings`、`tw_v55_custom_groups` 僅限 `try/catch` 唯讀）。
   - 保留 `noindex, nofollow, noarchive, nosnippet`、`googlebot`、`referrer="no-referrer"` 與 `robots.txt`。
   - 嚴禁 `alert()`、`confirm()`、`prompt()`、行內 `onclick=` 與暴露 GitHub Repo / Actions 按鈕。
-  - 所有動態文字必經 `escHtml()`、外部連結必經 `safeHttpUrl()`，且 `target="_blank"` 必帶 `rel="noopener noreferrer"`。
+  - 所有動態文字必經 `escHtml()`、外部連結必經 `safeHttpUrl()`，且 `target="_blank"` 必帶 `rel="noopener noreferrer"`；URL 深連結（`?sector=`、`?date=`、`?premarket=1`）必經白名單驗證。
 
 ## 2. 輸出體積與 Schema 紅線
-- `data/pulse_summary.json`：嚴格 `< 400 KB` raw，禁含 `NaN` / `Infinity`。
-- `data/api/market_pulse_api.json`：跨站唯讀生態系 API（v1.1，100% 向下相容 v1.0），嚴格 `< 50 KB` raw。
-- `data/macro_archive.json.gz`：增量合併、永不覆寫流失 90 天前之期權與散戶資料。
+- `data/pulse_summary.json`：嚴格 `< 400 KB` raw，禁含 `NaN` / `Infinity`（v2.0 已移除重複的 `macro.long_inst_margin_tail`）。
+- `data/api/market_pulse_api.json`：跨站唯讀生態系 API（v2.0，100% 向下相容 v1.0/v1.1），嚴格 `< 50 KB` raw。
+- `data/macro_archive.json.gz`：增量合併、永不覆寫流失既有期權、散戶、維持率與借券歷史。
+- `data/us_history.json.gz`：Yahoo Finance 7 標的日線增量快取。
 
 ## 3. 改版必跑驗證清單
 1. `python3 -m py_compile scripts/*.py tests/*.py`
-2. `python3 -m unittest discover -s tests -v`（v1.1 基準 ≥ 35 項）
+2. `python3 -m unittest discover -s tests -v`（v2.0 基準 ≥ 55 項）
 3. `node --check assets/app.js && node --check assets/demo_bundle.js`
-4. `node --test tests/test_frontend.mjs`（v1.1 基準 ≥ 28 項）
+4. `node --test tests/test_frontend.mjs`（v2.0 基準 ≥ 38 項）
+5. Playwright 雙視口（`1280×800` 與 `375×620`）真實幾何與 0 錯誤驗收。

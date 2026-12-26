@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """
-tw-macro-pulse v1.1 — 台股動能水溫與資金輪動戰情室 核心量化計算引擎
+tw-macro-pulse v2.0 — 台股動能水溫與資金輪動戰情室 核心量化計算引擎
 """
 
 from __future__ import annotations
 
 import argparse
+import bisect
 import calendar
 import gzip
 import json
@@ -19,17 +20,18 @@ from typing import Any
 
 import requests
 
-VERSION = "1.1"
-SCHEMA_VERSION = "1.1"
+VERSION = "2.0"
+SCHEMA_VERSION = "2.0"
 TZ_TW = timezone(timedelta(hours=8))
 
 RAW_LAB_BASE = "https://raw.githubusercontent.com/traderdreamk/tw-backtest-lab/main"
 RAW_SCREENER_BASE = "https://raw.githubusercontent.com/traderdreamk/tw-stock-screener/main"
+RAW_FUND_BASE = "https://raw.githubusercontent.com/traderdreamk/tw-fundamental-lab/main"
 MAX_SUMMARY_BYTES = 400 * 1024
 MAX_API_BYTES = 50 * 1024
 
 HEADERS = {
-    "User-Agent": "tw-macro-pulse/1.1 (read-only ecosystem aggregator)",
+    "User-Agent": "tw-macro-pulse/2.0 (read-only ecosystem aggregator)",
     "Accept": "application/json, */*",
 }
 
@@ -82,17 +84,19 @@ FACTION_LABEL_ZH: dict[str, str] = {
     "daytrade": "隔日沖",
 }
 
+# 2026–2027 台股休市日（依證交所官方公告與 2026 實際開休市核對；不含純週末）
 TW_MARKET_HOLIDAYS: set[str] = {
     "2026-01-01",
     "2026-02-12", "2026-02-13", "2026-02-16", "2026-02-17", "2026-02-18", "2026-02-19", "2026-02-20",
-    "2026-02-27", "2026-02-28",
+    "2026-02-27",
     "2026-04-03", "2026-04-06", "2026-05-01",
-    "2026-06-19", "2026-09-25", "2026-10-09", "2026-10-10", "2026-12-25",
+    "2026-06-19", "2026-09-25", "2026-09-28", "2026-10-09", "2026-10-26", "2026-12-25",
     "2027-01-01",
-    "2027-02-04", "2027-02-05", "2027-02-08", "2027-02-09", "2027-02-10", "2027-02-11", "2027-02-12",
-    "2027-02-26", "2027-03-01",
+    "2027-02-02", "2027-02-03",  # 無交易，僅辦理結算交割作業（2027-02-01 封關）
+    "2027-02-04", "2027-02-05", "2027-02-08", "2027-02-09", "2027-02-10",  # 2027-02-11(四) 開紅盤
+    "2027-03-01",
     "2027-04-02", "2027-04-05", "2027-04-30",
-    "2027-06-09", "2027-09-15", "2027-10-11",
+    "2027-06-09", "2027-09-15", "2027-09-28", "2027-10-11", "2027-10-25", "2027-12-24",
 }
 
 TW_HOLIDAY_NAMES: dict[str, str] = {
@@ -105,41 +109,44 @@ TW_HOLIDAY_NAMES: dict[str, str] = {
     "2026-02-19": "春節連假（初三）",
     "2026-02-20": "春節連假（初四）",
     "2026-02-27": "和平紀念日補假",
-    "2026-02-28": "和平紀念日",
     "2026-04-03": "兒童節補假",
     "2026-04-06": "清明節補假",
     "2026-05-01": "勞動節休市",
     "2026-06-19": "端午節休市",
     "2026-09-25": "中秋節休市",
+    "2026-09-28": "孔子誕辰紀念日（教師節）",
     "2026-10-09": "國慶日補假",
-    "2026-10-10": "國慶日",
+    "2026-10-26": "臺灣光復節補假",
     "2026-12-25": "行憲紀念日休市",
     "2027-01-01": "元旦開國紀念日",
-    "2027-02-04": "春節封關／休市",
+    "2027-02-02": "春節休市（僅結算交割，2/1已封關）",
+    "2027-02-03": "春節休市（僅結算交割）",
+    "2027-02-04": "春節連假（小年夜）",
     "2027-02-05": "春節連假（除夕）",
     "2027-02-08": "春節連假（初三補假）",
-    "2027-02-09": "春節連假",
-    "2027-02-10": "春節連假",
-    "2027-02-11": "春節連假",
-    "2027-02-12": "春節連假",
-    "2027-02-26": "和平紀念日補假",
+    "2027-02-09": "春節連假（初四）",
+    "2027-02-10": "春節連假（初五，2/11開紅盤）",
     "2027-03-01": "和平紀念日補假",
     "2027-04-02": "兒童節補假",
     "2027-04-05": "清明節休市",
     "2027-04-30": "勞動節補假",
     "2027-06-09": "端午節休市",
     "2027-09-15": "中秋節休市",
+    "2027-09-28": "孔子誕辰紀念日（教師節）",
     "2027-10-11": "國慶日補假",
+    "2027-10-25": "臺灣光復節休市",
+    "2027-12-24": "行憲紀念日補假",
 }
 
+# Fed 官方 FOMC 利率決議日（台灣時間凌晨；2027 依 2026-11-12 修訂公告：取消 12/9、10/28 非決議、改為 11/18）
 FOMC_DATES_TW: list[str] = [
     "2026-01-29", "2026-03-19", "2026-04-30", "2026-06-18",
     "2026-07-30", "2026-09-17", "2026-10-29", "2026-12-10",
     "2027-01-28", "2027-03-18", "2027-04-29", "2027-06-10",
-    "2027-07-29", "2027-09-16", "2027-10-28", "2027-12-09",
+    "2027-07-29", "2027-09-16", "2027-11-18",
 ]
 
-# 美國 CPI 公布日（台灣時間晚間約 20:30 / 21:30，每月約 10–15 日）
+# 美國 CPI 公布日（台灣時間晚間約 20:30 / 21:30）
 US_CPI_DATES_TW: list[str] = [
     "2026-01-13", "2026-02-11", "2026-03-11", "2026-04-10",
     "2026-05-12", "2026-06-10", "2026-07-14", "2026-08-12",
@@ -149,16 +156,111 @@ US_CPI_DATES_TW: list[str] = [
     "2027-09-14", "2027-10-13", "2027-11-10", "2027-12-14",
 ]
 
+# 美國非農就業報告（NFP，BLS 官方實際排程表，取代錯誤的「第一週五」公式）
+US_NFP_DATES_TW: list[tuple[str, str]] = [
+    ("2026-01-09", "美股開盤前波動放大"),
+    ("2026-02-11", "週三發布（年度基準修正順延）"),
+    ("2026-03-06", "美股開盤前波動放大"),
+    ("2026-04-03", "BLS 照常發布（當日美股耶穌受難日休市）"),
+    ("2026-05-08", "美股開盤前波動放大（第二週五）"),
+    ("2026-06-05", "美股開盤前波動放大"),
+    ("2026-07-02", "週四提前發布（避開 7/3 國慶補假）"),
+    ("2026-08-07", "美股開盤前波動放大"),
+    ("2026-09-04", "美股開盤前波動放大"),
+    ("2026-10-02", "美股開盤前波動放大"),
+    ("2026-11-06", "美股開盤前波動放大"),
+    ("2026-12-04", "美股開盤前波動放大"),
+    ("2027-01-08", "美股開盤前波動放大（避開 1/1 元旦休市）"),
+    ("2027-02-05", "美股開盤前波動放大"),
+    ("2027-03-05", "美股開盤前波動放大"),
+    ("2027-04-02", "美股開盤前波動放大"),
+    ("2027-05-07", "美股開盤前波動放大"),
+    ("2027-06-04", "美股開盤前波動放大"),
+    ("2027-07-02", "美股開盤前波動放大"),
+    ("2027-08-06", "美股開盤前波動放大"),
+    ("2027-09-03", "美股開盤前波動放大"),
+    ("2027-10-01", "美股開盤前波動放大"),
+    ("2027-11-05", "美股開盤前波動放大"),
+    ("2027-12-03", "美股開盤前波動放大"),
+]
+
+# 美股四巫日（6 月撞六月節休市提前至週四）
+US_QUAD_WITCHING_DATES: list[tuple[str, str, str]] = [
+    ("2026-03-20", "美股3月四巫日", "尾盤爆量與隔日台股跳空"),
+    ("2026-06-18", "美股6月四巫日", "提前至週四（避開 6/19 六月節休市）"),
+    ("2026-09-18", "美股9月四巫日", "尾盤爆量與隔日台股跳空"),
+    ("2026-12-18", "美股12月四巫日", "尾盤爆量與隔日台股跳空"),
+    ("2027-03-19", "美股3月四巫日", "尾盤爆量與隔日台股跳空"),
+    ("2027-06-17", "美股6月四巫日", "提前至週四（避開 6/18 六月節補假）"),
+    ("2027-09-17", "美股9月四巫日", "尾盤爆量與隔日台股跳空"),
+    ("2027-12-17", "美股12月四巫日", "尾盤爆量與隔日台股跳空"),
+]
+
+# 25 條台股動能細分次題材（編輯參考分類，非交易所官方分類；前 13 條對齊 tw-stock-screener）
+SUBTHEMES_EDITORIAL_NOTE = "編輯參考分類（非交易所官方分類）；前 13 條對齊主站題材並擴充 12 條動能主線"
+SUBTHEMES_SPEC: list[tuple[str, str, str, list[str]]] = [
+    ("th_cpo", "CPO 矽光子／光通訊", "光收發模組、磊晶、光纖陣列、高速交換器與封測",
+     ["2330", "3711", "3363", "4979", "3163", "6442", "3081", "2455", "4971", "4991", "3105", "4908", "3234", "2345", "6451", "3265", "6257", "6223", "6515"]),
+    ("th_cowos", "CoWoS 先進封裝設備", "濕製程、點膠植晶、檢測、廠務工程、封測與載板",
+     ["2330", "3711", "3131", "3583", "6187", "6640", "5443", "2467", "8027", "6223", "2449", "6239", "6257", "3264", "2441", "2329", "2404", "6196", "3037", "3189", "8046"]),
+    ("th_aisrv", "AI 伺服器／機櫃", "整機組裝代工、滑軌與 AI 機櫃機構件",
+     ["2317", "2382", "3231", "6669", "2356", "2357", "4938", "2059", "8210", "3013"]),
+    ("th_thermal", "AI 散熱／液冷", "水冷板、均熱片、CDU 分歧管與熱交換器",
+     ["3017", "3324", "3653", "8996", "2486", "6805"]),
+    ("th_bbu", "BBU 備援電池／電源", "AI 資料中心電池備援模組與高瓦數電源供應",
+     ["6781", "3211", "4931", "3323", "6558", "3625", "6121", "5309", "2308", "2301"]),
+    ("th_pcb", "PCB／CCL／ABF載板", "高階銅箔基板、伺服器多層板與 IC 載板",
+     ["2383", "6213", "6274", "2368", "4958", "3037", "3189", "8046", "2313", "2355", "2367", "1303"]),
+    ("th_robot", "AI 機器人／自動化", "3D 視覺、減速機、滾珠螺桿、協作手臂與工控",
+     ["2359", "2049", "4576", "4583", "4585", "6188", "2464", "8374", "6215", "8234", "2395", "6166", "3019", "2374", "2233", "4571", "4540", "1597", "1504", "2308", "2317"]),
+    ("th_leo", "低軌衛星／太空通訊", "衛星 PCB、毫米波元件、地面終端與射頻封測",
+     ["2313", "3491", "6285", "2383", "6274", "3105", "2312", "2419", "5388", "4912", "6271", "6568", "2355", "2367", "2485", "3138", "4916", "3178"]),
+    ("th_drone", "軍工／無人機", "航太製造、軍用無人機、光學影像與艦艇維修",
+     ["2634", "8033", "2645", "3718", "2630", "5314", "7402", "3019", "2417", "4919", "2208"]),
+    ("th_power", "重電／電力儲能", "變壓器、GIS 氣體絕緣開關與強韌電網概念",
+     ["1519", "1513", "1503", "1514", "1504", "3708", "2371"]),
+    ("th_mem", "記憶體族群", "DRAM、NOR/NAND Flash 與工控記憶體模組",
+     ["2408", "2344", "2337", "3260", "8299", "4967", "5289", "8271", "8088", "2451", "5386", "8277"]),
+    ("th_ship", "航運（貨櫃散裝航空）", "貨櫃三雄、散裝航運與航空客貨運指標",
+     ["2603", "2609", "2615", "2606", "2607", "5608", "2646", "6757", "2601"]),
+    ("th_fin", "13 家上市金控", "台灣 13 家上市金融控股（存股／權值資金流向）",
+     ["2881", "2882", "2887", "2891", "2885", "2883", "2890", "2886", "2884", "2892", "2880", "5880", "2889"]),
+    ("th_netcom", "網通／Wi-Fi 7", "800G 資料中心交換器、Wi-Fi 7 與寬頻 CPE",
+     ["2345", "6285", "5388", "3596", "2332", "3704", "2419", "6426", "3380", "4906"]),
+    ("th_security_sw", "資安軟體／雲端AI", "資安防禦、雲端 SaaS、數位支付與系統整合",
+     ["7765", "6690", "6870", "6865", "6763", "5212", "3029", "6214", "2468", "2453", "6112", "5203", "6140"]),
+    ("th_silicon_wafer", "矽晶圓／第三代半導體", "12 吋矽晶圓、SiC/GaN 化合物半導體與磊晶",
+     ["6488", "5483", "3532", "6182", "3707", "3016", "2455", "3105", "8086"]),
+    ("th_optics", "光學鏡頭／AI眼鏡", "手機車用鏡頭、AR/VR 光學與機器視覺感測",
+     ["3008", "3406", "3019", "3504", "6209", "3428", "3630", "4976", "6789"]),
+    ("th_ic_design", "IC 設計／矽智財IP", "高階 ASIC、IP 授權、高速傳輸與邊緣 AI 晶片",
+     ["2454", "3661", "3443", "3035", "3529", "6533", "5274", "6643", "3034", "2379", "4966", "3227", "5269", "6531", "3588", "6138"]),
+    ("th_spec_chem", "特用化學／半導體材料", "先進製程化學品、光阻、濕製程材料與特化",
+     ["4772", "4749", "1773", "1727", "4755", "4770", "1717", "1711", "5234", "4768", "4722", "1722"]),
+    ("th_biotech", "生技新藥／CDMO醫材", "新藥臨床授權、CDMO 代工與高階醫材",
+     ["6446", "6472", "1795", "4743", "4174", "6547", "4162", "4123", "6589", "1784", "6838", "4105", "4147"]),
+    ("th_machine_tool", "工具機／精密傳動", "線性滑軌、氣動元件、CNC 與工業機械",
+     ["2049", "1590", "1597", "4540", "4526", "4533", "4510", "1540", "1583", "1528", "4576", "4562"]),
+    ("th_const_asset", "營建／都更資產", "指標建商、廠辦營造與都更資產題材",
+     ["2542", "2520", "2501", "2548", "5522", "2534", "2504", "5534", "2515", "2545"]),
+    ("th_auto_ev", "車用電子／電動車鏈", "車用連接器、IGBT 模組、車燈與充電樁",
+     ["2308", "2317", "3665", "3023", "1536", "6279", "1319", "1522", "3346", "2231", "3552"]),
+    ("th_green_energy", "電力綠能／太陽能", "風電鋼構、太陽能電池模組與儲能電廠",
+     ["6869", "6873", "9958", "3708", "6443", "3576", "6244", "6477", "3691"]),
+    ("th_panel_led", "面板／MicroLED／FOPLP", "面板扇出型封裝(FOPLP)、MicroLED 與電子紙",
+     ["2409", "3481", "6116", "8069", "3714", "2393", "6168", "6706"]),
+]
+
 STAGE_META: dict[str, dict[str, str]] = {
     "ice": {"label": "🧊 冰點", "short": "冰點", "desc": "漲停稀少且虧錢效應擴散，嚴格控管曝險"},
     "startup": {"label": "🌱 啟動", "short": "啟動", "desc": "短線情緒自低檔回溫或跌深反彈，聚焦改善區首板與低檔轉強股"},
     "main_rally": {"label": "🔥 主升", "short": "主升", "desc": "封板順暢、寬度健康且隔日有溢價，順勢盯緊主流族群"},
     "climax": {"label": "⚡ 高潮分歧", "short": "高潮分歧", "desc": "情緒過熱且炸板／悶殺升溫，嚴禁情緒追高、提防獲利了結"},
-    "ebb": {"label": "🌊 退潮", "short": "退潮", "desc": "跌停潮、大炸板悶殺或水溫驟降，縮小部位等待新主線"},
+    "ebb": {"label": "🌊 退潮", "short": "退潮", "desc": "跌停潮、大炸板悶殺或急跌退潮，縮小部位等待新主線"},
 }
 
 CHIP_TAG_META: dict[str, dict[str, str]] = {
-    "resonance": {"key": "resonance", "label": "🟢 籌碼共振"},
+    "resonance": {"key": "resonance", "label": "🔹 籌碼共振"},
     "dt_driven": {"key": "dt_driven", "label": "⚠️ 隔日沖主導"},
     "smart_dump": {"key": "smart_dump", "label": "🔴 主力逢高倒貨"},
     "neutral": {"key": "neutral", "label": "一般"},
@@ -350,21 +452,30 @@ def compute_temperature_and_breakdown(
     max_streak: int,
     vol_ratio_20d: float | None,
     max_streak_raw: int | None = None,
+    prev_lu_cnt: int | None = None,
 ) -> tuple[float, list[dict[str, Any]]]:
     lu_base = _piecewise_linear(float(lu_cnt), [(0, 0), (10, 30), (25, 60), (45, 85), (70, 100)])
     ld_penalty = 15.0 if (ld_cnt >= lu_cnt and ld_cnt >= 5) else 0.0
     s_lu = clamp(lu_base - ld_penalty, 0.0, 100.0)
 
     if lock_rate_pct is None:
-        s_lock = 50.0
-        lock_disp = "無樣本(計50)"
+        if lu_cnt == 0 and ld_cnt >= 20:
+            s_lock = 0.0
+            lock_disp = "崩盤無封板(計0)"
+        else:
+            s_lock = 50.0
+            lock_disp = "無樣本(計50)"
     else:
         s_lock = clamp((lock_rate_pct - 35.0) / 50.0 * 100.0, 0.0, 100.0)
         lock_disp = f"{lock_rate_pct:.1f}%"
 
     if prev_lu_close_ret is None or prev_lu_win_rate is None:
-        s_profit = 50.0
-        profit_disp = "無樣本(計50)"
+        if ld_cnt >= 20 or (prev_lu_cnt == 0 and ld_cnt >= 10):
+            s_profit = 0.0
+            profit_disp = "崩盤無昨日漲停(計0)"
+        else:
+            s_profit = 50.0
+            profit_disp = "無樣本(計50)"
     else:
         stifle = prev_lu_stifle_rate or 0.0
         ret_sc = clamp((prev_lu_close_ret + 4.0) / 10.0 * 100.0, 0.0, 100.0)
@@ -424,8 +535,11 @@ def classify_stage(
     prev_lu_stifle_rate: float | None,
     prev_lu_close_ret: float | None,
     pct_ma20: float,
+    prev_temp: float | None = None,
+    taiex_pct: float | None = None,
+    prev_stage: str | None = None,
 ) -> str:
-    """v1.1 校準版 5 階段判定（嚴格由上而下硬性實戰閘門）。"""
+    """v2.0 校準版 5 階段判定（硬性退潮急殺閘門、高潮寬度檢核與輕微遲滯緩衝）。"""
     if temp < 28.0 or temp_ema3 < 30.0:
         return "ice"
     ld_wave = (ld_cnt >= lu_cnt and ld_cnt >= 15) or (ld_cnt >= 40)
@@ -434,18 +548,26 @@ def classify_stage(
         and lock_rate_pct is not None and lock_rate_pct < 55.0
         and prev_lu_stifle_rate is not None and prev_lu_stifle_rate >= 45.0
     )
-    if ld_wave or big_broken:
+    sharp_drop = (
+        (prev_temp is not None and (temp - prev_temp) <= -12.0)
+        or (taiex_pct is not None and taiex_pct <= -2.5)
+        or (ld_cnt > lu_cnt and pct_ma20 < 25.0)
+    )
+    if ld_wave or big_broken or sharp_drop:
         return "ebb"
     if (temp_ema3 < 55.0 and temp_ema3_delta_5d <= -5.0) or (
         prev_lu_close_ret is not None and prev_lu_close_ret < -0.5 and temp < 58.0
     ):
         return "ebb"
-    if temp_ema3 >= 78.0 or (
-        temp >= 74.0
-        and (
-            broken_cnt >= 22
-            or (prev_lu_stifle_rate is not None and prev_lu_stifle_rate >= 42.0)
-            or (lock_rate_pct is not None and lock_rate_pct < 60.0)
+    if pct_ma20 >= 30.0 and (
+        temp_ema3 >= 78.0
+        or (
+            temp >= 74.0
+            and (
+                broken_cnt >= 22
+                or (prev_lu_stifle_rate is not None and prev_lu_stifle_rate >= 42.0)
+                or (lock_rate_pct is not None and lock_rate_pct < 60.0)
+            )
         )
     ):
         return "climax"
@@ -456,6 +578,16 @@ def classify_stage(
         and not ld_wave
     ):
         return "main_rally"
+    # 輕微遲滯緩衝：降低非極端日 A→B→A 單日反覆跳燈
+    if (
+        prev_stage == "main_rally"
+        and temp_ema3 >= 58.0
+        and pct_ma20 >= 40.0
+        and (prev_lu_close_ret is None or prev_lu_close_ret >= 0.0)
+    ):
+        return "main_rally"
+    if prev_stage == "ebb" and temp_ema3 < 52.0 and temp < 52.0:
+        return "ebb"
     return "startup"
 
 
@@ -468,14 +600,13 @@ def compute_bear_override(
     otc_idx_ma20: float | None,
     lab_regime: str | None = None,
 ) -> bool:
-    """空頭大環境降階保護：當寬度破 38% 或雙指數破月線且實驗室空頭時，主升/高潮降階提醒。"""
+    """v2.0 統一空頭大環境降階保護：歷史與今日皆同採寬度<38% 或雙指數同步破月線。"""
     if stage not in ("main_rally", "climax"):
         return False
     if pct_ma20 < 38.0:
         return True
     if (
-        lab_regime == "bear"
-        and taiex is not None and taiex_ma20 is not None and taiex < taiex_ma20
+        taiex is not None and taiex_ma20 is not None and taiex < taiex_ma20
         and otc is not None and otc_idx_ma20 is not None and otc < otc_idx_ma20
     ):
         return True
@@ -722,11 +853,14 @@ def aggregate_vip_brokers(
     )
     latest_stock_agg: dict[str, dict[str, Any]] = defaultdict(
         lambda: {
-            "name": "", "foreign_net_yi": 0.0, "swing_net_yi": 0.0,
+            "name": "", "foreign_net_yi": 0.0, "swing_net_yi": 0.0, "smart_pos_yi": 0.0,
             "dt_net_yi": 0.0, "dt_net_lots": 0.0, "dt_cnt": 0,
             "dt_pure_net_yi": 0.0, "dt_pure_net_lots": 0.0, "dt_pure_cnt": 0,
+            "dt_pure_sell_cnt": 0, "dt_pure_pos_yi": 0.0, "dt_hq_net_yi": 0.0,
+            "dt_pure_branches": [],
         }
     )
+    lu_stock_factions: dict[str, dict[str, dict[str, Any]]] = {}
     latest_dt = dates[-1] if dates else None
 
     for dt in dates:
@@ -742,11 +876,14 @@ def aggregate_vip_brokers(
         dt_pure_overnight_yi = 0.0
         dt_lu_overnight_yi = 0.0
         dt_pure_lu_overnight_yi = 0.0
+        dt_pure_heavy_cnt = 0
+        day_lu_f: dict[str, dict[str, Any]] = {}
 
         for br in day_obj.get("branches") or []:
             if not isinstance(br, dict):
                 continue
             bname = br.get("name", "")
+            bname_norm = normalize_broker_name(bname)
             fac = resolve_broker_faction(bname, br.get("role", ""))
             is_hq = (fac == "daytrade") and is_hq_daytrade_broker(bname)
             seen_codes: set[str] = set()
@@ -776,6 +913,8 @@ def aggregate_vip_brokers(
                     factions[fac]["net_yi"] += net_yi
                     if net_lots >= 500.0:
                         factions[fac]["heavy_cnt"] += 1
+                        if fac == "daytrade" and not is_hq:
+                            dt_pure_heavy_cnt += 1
 
                     if fac == "daytrade" and net_lots > 0:
                         dt_overnight_yi += net_yi
@@ -786,6 +925,15 @@ def aggregate_vip_brokers(
                             if not is_hq:
                                 dt_pure_lu_overnight_yi += net_yi
 
+                    if code in day_lu:
+                        lf = day_lu_f.setdefault(code, {"smart_net_yi": 0.0, "dt_pure_net_yi": 0.0, "dt_pure_cnt": 0})
+                        if fac in ("foreign", "swing"):
+                            lf["smart_net_yi"] += net_yi
+                        elif not is_hq:
+                            lf["dt_pure_net_yi"] += net_yi
+                            if net_lots > 0:
+                                lf["dt_pure_cnt"] += 1
+
                     if dt == latest_dt:
                         sname = str(item.get("name") or code).strip()
                         sa = latest_stock_agg[code]
@@ -793,29 +941,53 @@ def aggregate_vip_brokers(
                             sa["name"] = sname
                         if fac == "foreign":
                             sa["foreign_net_yi"] += net_yi
+                            if net_yi > 0:
+                                sa["smart_pos_yi"] += net_yi
                         elif fac == "swing":
                             sa["swing_net_yi"] += net_yi
+                            if net_yi > 0:
+                                sa["smart_pos_yi"] += net_yi
                         else:
                             sa["dt_net_yi"] += net_yi
                             sa["dt_net_lots"] += net_lots
                             if net_lots > 0:
                                 sa["dt_cnt"] += 1
-                            if not is_hq:
+                            if is_hq:
+                                sa["dt_hq_net_yi"] += net_yi
+                            else:
                                 sa["dt_pure_net_yi"] += net_yi
                                 sa["dt_pure_net_lots"] += net_lots
                                 if net_lots > 0:
                                     sa["dt_pure_cnt"] += 1
+                                    sa["dt_pure_pos_yi"] += net_yi
+                                    sa["dt_pure_branches"].append((net_yi, bname_norm, int(round(net_lots))))
+                                elif net_lots < 0:
+                                    sa["dt_pure_sell_cnt"] += 1
 
                         sec = code_to_sector.get(code)
                         if sec and sec != "ETF":
-                            target = latest_sector_dt if fac == "daytrade" else latest_sector_smart
-                            target[sec]["net_yi"] += net_yi
-                            target[sec]["buy_yi"] += buy_yi
-                            if net_yi > 0:
-                                target[sec]["pos_yi"] += net_yi
-                                target[sec]["stocks"][f"{code} {sname}"] += net_yi
-                            if net_lots >= 500.0:
-                                target[sec]["heavy_cnt"] += 1
+                            if fac != "daytrade":
+                                target = latest_sector_smart
+                                target[sec]["net_yi"] += net_yi
+                                target[sec]["buy_yi"] += buy_yi
+                                if net_yi > 0:
+                                    target[sec]["pos_yi"] += net_yi
+                                    target[sec]["stocks"][f"{code} {sname}"] += net_yi
+                                if net_lots >= 500.0:
+                                    target[sec]["heavy_cnt"] += 1
+                            elif not is_hq:
+                                # v2.0: 產業隔日沖對決與籌碼標籤嚴格採純 14 家口徑（排除 5 家總公司避險單）
+                                target = latest_sector_dt
+                                target[sec]["net_yi"] += net_yi
+                                target[sec]["buy_yi"] += buy_yi
+                                if net_yi > 0:
+                                    target[sec]["pos_yi"] += net_yi
+                                    target[sec]["stocks"][f"{code} {sname}"] += net_yi
+                                if net_lots >= 500.0:
+                                    target[sec]["heavy_cnt"] += 1
+
+        if day_lu_f:
+            lu_stock_factions[dt] = day_lu_f
 
         row: dict[str, Any] = {"d": dt}
         for fac in ("foreign", "swing", "daytrade"):
@@ -823,6 +995,7 @@ def aggregate_vip_brokers(
             row[f"{fac}_sell"] = round(factions[fac]["sell_yi"], 2)
             row[f"{fac}_net"] = round(factions[fac]["net_yi"], 2)
             row[f"{fac}_heavy"] = int(factions[fac]["heavy_cnt"])
+        row["daytrade_pure_heavy"] = int(dt_pure_heavy_cnt)
         row["smart_net"] = round(factions["foreign"]["net_yi"] + factions["swing"]["net_yi"], 2)
         row["dt_overnight_yi"] = round(dt_overnight_yi, 2)
         row["dt_pure_overnight_yi"] = round(dt_pure_overnight_yi, 2)
@@ -837,38 +1010,44 @@ def aggregate_vip_brokers(
     dt_dump_reason = ""
     dt_buy_pctile: float | None = None
     dt_heavy_pctile: float | None = None
+    dt_pure_heavy_pctile: float | None = None
     dt_pure_ov_pctile: float | None = None
     dt_lu_ov_pctile: float | None = None
+    dt_pure_lu_ov_pctile: float | None = None
     smart_net_pctile: float | None = None
 
     if latest_row and vip_days >= 10:
         dt_buy_pctile = percentile_rank([r["daytrade_buy"] for r in series], latest_row["daytrade_buy"])
         dt_heavy_pctile = percentile_rank([float(r["daytrade_heavy"]) for r in series], float(latest_row["daytrade_heavy"]))
+        dt_pure_heavy_pctile = percentile_rank([float(r["daytrade_pure_heavy"]) for r in series], float(latest_row["daytrade_pure_heavy"]))
         dt_pure_ov_pctile = percentile_rank([r["dt_pure_overnight_yi"] for r in series], latest_row["dt_pure_overnight_yi"])
         dt_lu_ov_pctile = percentile_rank([r["dt_lu_overnight_yi"] for r in series], latest_row["dt_lu_overnight_yi"])
+        dt_pure_lu_ov_pctile = percentile_rank([r["dt_pure_lu_overnight_yi"] for r in series], latest_row["dt_pure_lu_overnight_yi"])
         smart_net_pctile = percentile_rank([r["smart_net"] for r in series], latest_row["smart_net"])
 
+        # v2.0: 早盤倒貨警報 100% 採純 14 家口徑，杜絕總公司 ETF/權證避險與全零平手百分位誤報
         dt_hot = (
-            (dt_pure_ov_pctile is not None and dt_pure_ov_pctile >= 80.0)
-            or (dt_lu_ov_pctile is not None and dt_lu_ov_pctile >= 80.0)
-            or (dt_heavy_pctile is not None and dt_heavy_pctile >= 80.0)
+            (latest_row["dt_pure_overnight_yi"] > 0.0 and dt_pure_ov_pctile is not None and dt_pure_ov_pctile >= 80.0)
+            or (latest_row["dt_pure_lu_overnight_yi"] > 0.0 and dt_pure_lu_ov_pctile is not None and dt_pure_lu_ov_pctile >= 80.0)
+            or (latest_row["daytrade_pure_heavy"] > 0 and dt_pure_heavy_pctile is not None and dt_pure_heavy_pctile >= 80.0)
         )
         smart_weak = (smart_net_pctile is not None and smart_net_pctile < 75.0) or (latest_row["smart_net"] <= 0.0)
         if dt_hot and smart_weak:
             dt_dump_alert = True
             dt_dump_reason = (
                 f"純隔日沖14家留倉 {latest_row['dt_pure_overnight_yi']:.1f}億（第 {dt_pure_ov_pctile or 0:.0f} 百分位）、"
-                f"漲停股留倉 {latest_row['dt_lu_overnight_yi']:.1f}億（第 {dt_lu_ov_pctile or 0:.0f} 百分位），"
+                f"純隔日沖漲停股留倉 {latest_row['dt_pure_lu_overnight_yi']:.1f}億（第 {dt_pure_lu_ov_pctile or 0:.0f} 百分位），"
                 f"波段＋外資淨額 {latest_row['smart_net']:+.1f}億未同步大買；明日 09:00–09:30 嚴防開高集體倒貨！"
             )
 
-    # 明日 09:00 隔日沖重押倒貨高危 Top 10 名單
+    # 明日 09:00 隔日沖重押倒貨高危 Top 10 名單（v2.0 嚴格純 14 家口徑）
     dump_cands: list[tuple[float, float, dict[str, Any]]] = []
     latest_stock_vip_tags: dict[str, dict[str, Any]] = {}
     for code, sa in latest_stock_agg.items():
         smart_net = round(sa["foreign_net_yi"] + sa["swing_net_yi"], 2)
         dt_net = round(sa["dt_net_yi"], 2)
         dt_pure = round(sa["dt_pure_net_yi"], 2)
+        dt_hq = round(sa["dt_hq_net_yi"], 2)
         if sa["swing_net_yi"] >= 0.3:
             vtag, vlbl = "swing_buy", "波段買"
         elif sa["foreign_net_yi"] >= 0.5:
@@ -883,54 +1062,79 @@ def aggregate_vip_brokers(
             "vip_tag": vtag,
             "vip_label": vlbl,
             "smart_net_yi": smart_net,
+            "smart_pos_yi": round(sa["smart_pos_yi"], 2),
             "foreign_net_yi": round(sa["foreign_net_yi"], 2),
             "swing_net_yi": round(sa["swing_net_yi"], 2),
             "dt_net_yi": dt_net,
             "dt_pure_net_yi": dt_pure,
+            "dt_pure_pos_yi": round(sa["dt_pure_pos_yi"], 2),
+            "dt_hq_net_yi": dt_hq,
         }
 
         meta = st_latest.get(code)
-        if not meta or dt_net <= 0.0:
+        if not meta:
+            continue
+        # 硬性閘門：必須至少 1 家純隔日沖分點淨買、純額 >= 0.15 億、成交額 >= 0.5 億
+        dt_pure_cnt = int(sa["dt_pure_cnt"])
+        dt_pure_sell_cnt = int(sa["dt_pure_sell_cnt"])
+        if dt_pure_cnt < 1 or dt_pure < 0.15:
             continue
         tv_yi = float(meta.get("turnover_yi") or 0.0)
-        if tv_yi <= 0.0:
+        if tv_yi < 0.5:
             continue
         pct = float(meta.get("pct") or 0.0)
         is_lu = bool(meta.get("is_lu"))
-        dt_share = round(dt_net / tv_yi * 100.0, 1)
-        if not (is_lu or pct >= 5.0 or dt_share >= 8.0):
+        is_broken = bool(meta.get("is_broken"))
+        dt_pure_share = round(dt_pure / tv_yi * 100.0, 1)
+        if not (is_lu or is_broken or pct >= 3.0 or (dt_pure_share >= 8.0 and pct >= 1.5)):
             continue
-        if dt_pure > 0.0 and smart_net <= 0.0:
+        # 單點法人異常防呆：非漲停且僅 1 家純分點買進，但 >= 4 家純分點反向賣超（如大型權值對敲）
+        if not is_lu and dt_pure_cnt == 1 and dt_pure_sell_cnt >= 4:
+            continue
+
+        if smart_net <= 0.0:
             rkey, rlbl = "pure_dt", "💣 純隔日沖孤軍"
-        elif smart_net <= 0.0:
-            rkey, rlbl = "dt_heavy", "⚠️ 總公司偏重"
-        elif smart_net >= max(0.3, dt_net * 0.25):
+            m_smart = 1.25
+        elif smart_net >= max(0.3, 0.5 * dt_pure):
             rkey, rlbl = "backed", "🛡️ 波段外資有跟"
+            m_smart = 0.75
         else:
             rkey, rlbl = "dt_heavy", "⚠️ 隔日沖偏重"
+            m_smart = 1.05
+
+        b_status = 2.8 if is_lu else (1.5 if is_broken else (1.0 if pct >= 5.0 else 0.0))
         rank_score = (
-            max(0.0, dt_pure) * (1.8 if is_lu else 1.2)
-            + (dt_net * 0.15 if dt_pure > 0.0 else dt_net * 0.05)
-            + (1.2 if is_lu and dt_pure >= 0.3 else 0.0)
-            + min(dt_share / 20.0, 2.0)
-        )
-        dump_cands.append((rank_score, dt_share, {
+            2.2 * math.log1p(2.5 * dt_pure)
+            + 0.22 * min(dt_pure_share, 25.0)
+            + b_status
+            + 0.65 * min(dt_pure_cnt - 1, 4)
+        ) * m_smart
+
+        top_brs = sorted(sa["dt_pure_branches"], key=lambda x: -x[0])[:3]
+        dump_cands.append((rank_score, dt_pure_share, {
             "code": code,
             "name": meta.get("name") or sa["name"] or code,
             "sector": meta.get("sector") or code_to_sector.get(code) or "未分類",
             "close": round(float(meta.get("close") or 0.0), 2),
             "pct": round(pct, 2),
             "is_lu": is_lu,
+            "is_broken": is_broken,
             "turnover_yi": round(tv_yi, 2),
             "dt_cnt": int(sa["dt_cnt"]),
-            "dt_pure_cnt": int(sa["dt_pure_cnt"]),
+            "dt_pure_cnt": dt_pure_cnt,
+            "dt_pure_sell_cnt": dt_pure_sell_cnt,
             "dt_net_lots": int(round(sa["dt_net_lots"])),
+            "dt_pure_net_lots": int(round(sa["dt_pure_net_lots"])),
             "dt_net_yi": dt_net,
             "dt_pure_net_yi": dt_pure,
-            "dt_share_pct": dt_share,
+            "dt_hq_net_yi": dt_hq,
+            "dt_share_pct": dt_pure_share,
+            "dt_pure_share_pct": dt_pure_share,
             "smart_net_yi": smart_net,
             "risk_tag": rkey,
             "risk_label": rlbl,
+            "score": round(rank_score, 2),
+            "top_pure_branches": [f"{b[1]}({b[0]:+.2f}億)" for b in top_brs],
         }))
     dump_cands.sort(key=lambda x: (-x[0], -x[1]))
     dump_watchlist = [x[2] for x in dump_cands[:10]]
@@ -960,8 +1164,10 @@ def aggregate_vip_brokers(
         "latest": latest_row,
         "dt_buy_pctile": dt_buy_pctile,
         "dt_heavy_pctile": dt_heavy_pctile,
+        "dt_pure_heavy_pctile": dt_pure_heavy_pctile,
         "dt_pure_ov_pctile": dt_pure_ov_pctile,
         "dt_lu_ov_pctile": dt_lu_ov_pctile,
+        "dt_pure_lu_ov_pctile": dt_pure_lu_ov_pctile,
         "smart_net_pctile": smart_net_pctile,
         "dt_dump_alert": dt_dump_alert,
         "dt_dump_reason": dt_dump_reason,
@@ -981,10 +1187,11 @@ def aggregate_vip_brokers(
             for sec in set(latest_sector_smart.keys()) | set(latest_sector_dt.keys())
         },
         "latest_stock_vip_tags": latest_stock_vip_tags,
+        "lu_stock_factions": lu_stock_factions,
     }
 
 
-# ── 6 年歷史相似盤勢鏡像（Historical Twin，嚴格排除近 20 日防洩漏）──────────
+# ── 6 年歷史相似盤勢鏡像（Historical Twin v2.0：7 維動態子集距離，冰點不空陣列）──
 def compute_historical_twins(
     daily_records: list[dict[str, Any]],
     sig_t1_obs: dict[int, list[tuple[float, float, bool, bool]]],
@@ -993,45 +1200,63 @@ def compute_historical_twins(
     exclude_recent_days: int = 20,
     top_k: int = 5,
 ) -> dict[str, Any]:
+    empty_sum = {"count": 0, "avg_t1_lu_ret": None, "avg_t3_lu_ret": None, "avg_t5_lu_ret": None, "t3_win_rate": None, "avg_t3_taiex_pct": None}
     n = len(daily_records)
     last_i = n - 1
     eligible_end = last_i - max(5, exclude_recent_days)
     if eligible_end < 25:
-        return {"twins": [], "summary": {"count": 0, "avg_t1_lu_ret": None, "avg_t3_lu_ret": None, "avg_t5_lu_ret": None, "t3_win_rate": None, "avg_t3_taiex_pct": None}}
+        return {"twins": [], "summary": empty_sum}
 
-    feat_keys = ("temp_ema3", "lock_rate", "prev_lu_close_ret", "pct_ma20", "vol_ratio_20d")
+    feat_keys = (
+        "temp_ema3",
+        "temp_ema3_delta_5d",
+        "lock_rate",
+        "prev_lu_close_ret",
+        "pct_ma20",
+        "vol_ratio_20d",
+        "taiex_vs_ma20_pct",
+    )
+    target_raw = [safe_float(daily_records[last_i].get(k)) for k in feat_keys]
+    active_dims = [d for d, v in enumerate(target_raw) if v is not None]
+    if len(active_dims) < 3:
+        return {"twins": [], "summary": empty_sum}
 
-    def _vec(rec: dict[str, Any]) -> list[float] | None:
-        vals = [safe_float(rec.get(k)) for k in feat_keys]
-        if any(v is None for v in vals):
-            return None
-        return [float(v) for v in vals]
-
-    target_vec = _vec(daily_records[last_i])
-    if target_vec is None:
-        return {"twins": [], "summary": {"count": 0, "avg_t1_lu_ret": None, "avg_t3_lu_ret": None, "avg_t5_lu_ret": None, "t3_win_rate": None, "avg_t3_taiex_pct": None}}
-
-    pool: list[tuple[int, list[float]]] = []
+    pool: list[tuple[int, list[float | None]]] = []
     for i in range(20, eligible_end + 1):
-        v = _vec(daily_records[i])
-        if v is not None and i in sig_t3_obs and sig_t3_obs[i]:
-            pool.append((i, v))
+        vals = [safe_float(daily_records[i].get(k)) for k in feat_keys]
+        non_null_overlap = sum(1 for d in active_dims if vals[d] is not None)
+        if non_null_overlap >= max(3, len(active_dims) - 1) and i in sig_t3_obs and sig_t3_obs[i]:
+            pool.append((i, vals))
     if not pool:
-        return {"twins": [], "summary": {"count": 0, "avg_t1_lu_ret": None, "avg_t3_lu_ret": None, "avg_t5_lu_ret": None, "t3_win_rate": None, "avg_t3_taiex_pct": None}}
+        # 冰點日可能無漲停 T+3 觀察值：放寬為僅看指數後續
+        for i in range(20, eligible_end + 1):
+            vals = [safe_float(daily_records[i].get(k)) for k in feat_keys]
+            if sum(1 for d in active_dims if vals[d] is not None) >= 3:
+                pool.append((i, vals))
+    if not pool:
+        return {"twins": [], "summary": empty_sum}
 
     means: list[float] = []
     sds: list[float] = []
     for d in range(len(feat_keys)):
-        col = [v[d] for _, v in pool]
-        m = sum(col) / len(col)
-        sd = math.sqrt(sum((x - m) ** 2 for x in col) / len(col))
-        means.append(m)
-        sds.append(sd if sd > 1e-6 else 1.0)
+        col = [float(v[d]) for _, v in pool if v[d] is not None]
+        if col:
+            m = sum(col) / len(col)
+            sd = math.sqrt(sum((x - m) ** 2 for x in col) / len(col))
+            means.append(m)
+            sds.append(sd if sd > 1e-6 else 1.0)
+        else:
+            means.append(0.0)
+            sds.append(1.0)
 
-    t_norm = [(target_vec[d] - means[d]) / sds[d] for d in range(len(feat_keys))]
+    t_norm = {d: (float(target_raw[d]) - means[d]) / sds[d] for d in active_dims if target_raw[d] is not None}
     scored: list[tuple[float, int]] = []
     for i, v in pool:
-        dist = math.sqrt(sum(((v[d] - means[d]) / sds[d] - t_norm[d]) ** 2 for d in range(len(feat_keys))))
+        diffs = [((float(v[d]) - means[d]) / sds[d] - t_norm[d]) ** 2 for d in active_dims if v[d] is not None]
+        if len(diffs) < 3:
+            continue
+        # 以平均維度誤差縮放回 sqrt(7) 口徑，確保缺維度日相似度可比
+        dist = math.sqrt(sum(diffs) / len(diffs) * len(feat_keys))
         scored.append((dist, i))
     scored.sort(key=lambda kv: kv[0])
 
@@ -1071,12 +1296,14 @@ def compute_historical_twins(
             t3_idx_list.append(idx_t3)
         twins.append({
             "date": rec["d"],
-            "sim_pct": round(100.0 / (1.0 + dist / 2.2), 1),
+            "sim_pct": round(100.0 / (1.0 + dist / 2.6), 1),
             "stage": rec["stage"],
             "stage_label": STAGE_META.get(rec["stage"], {}).get("label", rec["stage"]),
             "temp_ema3": rec["temp_ema3"],
+            "temp_ema3_delta_5d": rec.get("temp_ema3_delta_5d"),
             "lock_rate": rec["lock_rate"],
             "pct_ma20": rec["pct_ma20"],
+            "taiex_vs_ma20_pct": rec.get("taiex_vs_ma20_pct"),
             "t1_lu_ret": r1,
             "t3_lu_ret": r3,
             "t5_lu_ret": r5,
@@ -1156,7 +1383,11 @@ def summarize_macro_coverage(
         ("txoForeignCallValYi", "外資選擇權 Call/Put", None),
         ("mtxRetailRatio", "小台散戶多空比", None),
         ("tmfRetailRatio", "微台散戶多空比", None),
+        ("pcOiRatio", "選擇權 P/C Ratio", None),
         ("marginBalYi", "大盤融資餘額", None),
+        ("twseMaintRatio", "上市融資維持率", None),
+        ("otcMaintRatio", "上櫃融資維持率", None),
+        ("sblBalanceLots", "外資借券賣出餘額", None),
     ]
     coverage: dict[str, dict[str, Any]] = {}
     for field, label, off_key in tracked:
@@ -1278,13 +1509,6 @@ def build_event_calendar(years: tuple[int, ...] = (2026, 2027)) -> list[dict[str
             prev_mo = 12 if mo == 1 else mo - 1
             events.append({"date": rev_dt.isoformat(), "type": "revenue", "title": f"{prev_mo}月營收截止", "note": "績優與爆雷分化", "severity": "medium"})
 
-            nfp = _nth_weekday(yr, mo, 4, 1)  # 1st Friday
-            events.append({"date": nfp.isoformat(), "type": "us_nfp", "title": "美國非農就業", "note": "美股開盤前波動放大", "severity": "medium"})
-
-            if mo in (3, 6, 9, 12):
-                qw = _nth_weekday(yr, mo, 4, 3)  # 3rd Friday
-                events.append({"date": qw.isoformat(), "type": "us_quad_witching", "title": f"美股{mo}月四巫日", "note": "尾盤爆量與隔日台股跳空", "severity": "high"})
-
             q_deadlines = {3: (31, f"{yr - 1}年報截止"), 5: (15, f"{yr} Q1財報截止"), 8: (14, f"{yr} Q2財報截止"), 11: (14, f"{yr} Q3財報截止")}
             if mo in q_deadlines:
                 dd, title = q_deadlines[mo]
@@ -1292,6 +1516,14 @@ def build_event_calendar(years: tuple[int, ...] = (2026, 2027)) -> list[dict[str
 
             if mo in (2, 5, 8, 11):
                 events.append({"date": _last_trading_day_of_month(yr, mo).isoformat(), "type": "msci", "title": f"MSCI {mo}月調整生效", "note": "13:25尾盤爆量甩尾", "severity": "high"})
+
+    for ndt, note in US_NFP_DATES_TW:
+        if int(ndt[:4]) in years:
+            events.append({"date": ndt, "type": "us_nfp", "title": "美國非農就業", "note": note, "severity": "medium"})
+
+    for qdt, title, note in US_QUAD_WITCHING_DATES:
+        if int(qdt[:4]) in years:
+            events.append({"date": qdt, "type": "us_quad_witching", "title": title, "note": note, "severity": "high"})
 
     for fdt in FOMC_DATES_TW:
         if int(fdt[:4]) in years:
@@ -1477,12 +1709,487 @@ def splice_index_series(
     return rows, src
 
 
+# ── v2.0 擴充：基本面 API 微標籤、借券水位、美股條件矩陣、25 次題材、鎖漲溢價對照 ──
+def load_fundamental_api(fund_dir: Path | None) -> tuple[dict[str, tuple[int, int, float | None]], dict[str, Any]]:
+    """唯讀載入第 4 站 tw-fundamental-lab/data/api/fundamental_api.json。"""
+    obj = _read_json_local_or_raw(
+        (fund_dir / "data" / "api" / "fundamental_api.json") if fund_dir else None,
+        f"{RAW_FUND_BASE}/data/api/fundamental_api.json",
+    )
+    if not isinstance(obj, dict) or not isinstance(obj.get("s"), dict):
+        return {}, {"trade_date": None, "stocks": 0}
+    cols = obj.get("cols") or ["vm", "vp", "rm", "ry"]
+    i_vm = cols.index("vm") if "vm" in cols else 0
+    i_rm = cols.index("rm") if "rm" in cols else 2
+    i_ry = cols.index("ry") if "ry" in cols else 3
+    fmap: dict[str, tuple[int, int, float | None]] = {}
+    for code, row in obj["s"].items():
+        if not isinstance(row, list) or len(row) <= max(i_vm, i_rm):
+            continue
+        vm = safe_float(row[i_vm])
+        rm = safe_float(row[i_rm])
+        ry = safe_float(row[i_ry]) if len(row) > i_ry else None
+        if vm is None:
+            continue
+        fmap[str(code).strip()] = (int(vm) // 10, int(rm or 0), safe_round(ry, 1))
+    return fmap, {"trade_date": obj.get("trade_date"), "stocks": len(fmap)}
+
+
+def attach_fundamental_tags(
+    items: list[dict[str, Any]],
+    fund_map: dict[str, tuple[int, int, float | None]],
+) -> list[dict[str, Any]]:
+    """為清單項目掛載精簡基本面 3 欄：fv (定性碼 1..5)、frm (排雷 bitmask)、fry (營收 YoY%)。"""
+    if not fund_map:
+        return items
+    for it in items:
+        code = str(it.get("code") or "").strip()
+        meta = fund_map.get(code)
+        if meta is not None:
+            it["fv"] = meta[0]
+            it["frm"] = meta[1]
+            it["fry"] = meta[2]
+    return items
+
+
+def load_sbl_daily_totals(lab_dir: Path | None) -> dict[str, dict[str, int]]:
+    """唯讀彙總 tw-backtest-lab/data/archive_sync/sbl_history.json.gz 全市場借券賣出餘額。"""
+    obj = _read_json_local_or_raw(
+        (lab_dir / "data" / "archive_sync" / "sbl_history.json.gz") if lab_dir else None,
+        f"{RAW_LAB_BASE}/data/archive_sync/sbl_history.json.gz",
+        is_gzip=True,
+    )
+    if not isinstance(obj, dict) or not isinstance(obj.get("days"), dict):
+        return {}
+    cols = obj.get("cols") or []
+    if "sblBalance" not in cols:
+        return {}
+    i_bal = cols.index("sblBalance")
+    i_chg = cols.index("sblChg") if "sblChg" in cols else -1
+    i_sell = cols.index("sblSell") if "sblSell" in cols else -1
+    i_ret = cols.index("sblReturn") if "sblReturn" in cols else -1
+    out: dict[str, dict[str, int]] = {}
+    for dt, day_stocks in obj["days"].items():
+        if not isinstance(day_stocks, dict):
+            continue
+        tot_bal = tot_chg = tot_sell = tot_ret = 0
+        valid_cnt = 0
+        for row in day_stocks.values():
+            if not isinstance(row, list) or len(row) <= i_bal:
+                continue
+            bal = safe_float(row[i_bal])
+            if bal is None:
+                continue
+            valid_cnt += 1
+            tot_bal += int(round(bal))
+            if 0 <= i_chg < len(row) and row[i_chg] is not None:
+                tot_chg += int(round(safe_float(row[i_chg], 0.0) or 0.0))
+            if 0 <= i_sell < len(row) and row[i_sell] is not None:
+                tot_sell += int(round(safe_float(row[i_sell], 0.0) or 0.0))
+            if 0 <= i_ret < len(row) and row[i_ret] is not None:
+                tot_ret += int(round(safe_float(row[i_ret], 0.0) or 0.0))
+        if valid_cnt >= 500:
+            out[str(dt)] = {
+                "sblBalanceLots": tot_bal,
+                "sblChgLots": tot_chg,
+                "sblSellLots": tot_sell,
+                "sblReturnLots": tot_ret,
+            }
+    return out
+
+
+def summarize_sbl_streak(days_map: dict[str, dict[str, Any]]) -> dict[str, Any]:
+    """彙整全市場外資借券賣出餘額水位與連續回補／加空天數（未滿 60 日不算百分位）。"""
+    rows: list[tuple[str, float, float, float | None, float | None]] = []
+    for dt in sorted(days_map.keys()):
+        d = days_map[dt]
+        bal = safe_float(d.get("sblBalanceLots"))
+        if bal is None:
+            continue
+        chg = safe_float(d.get("sblChgLots"), 0.0) or 0.0
+        rows.append((dt, bal, chg, safe_float(d.get("sblSellLots")), safe_float(d.get("sblReturnLots"))))
+    n = len(rows)
+    if n == 0:
+        return {
+            "valid_days": 0, "latest_date": None, "latest_balance_lots": None, "latest_chg_lots": None,
+            "latest_sell_lots": None, "latest_return_lots": None,
+            "streak_dir": "flat", "streak_days": 0, "pctile_ready": False, "pctile": None, "tail": [],
+        }
+    last_dt, last_bal, last_chg, last_sell, last_ret = rows[-1]
+    s_dir = "cover" if last_chg < 0 else ("short" if last_chg > 0 else "flat")
+    streak = 0
+    if s_dir != "flat":
+        for _, _, chg, _, _ in reversed(rows):
+            if (s_dir == "cover" and chg < 0) or (s_dir == "short" and chg > 0):
+                streak += 1
+            else:
+                break
+    pctile = percentile_rank([r[1] for r in rows], last_bal) if n >= 60 else None
+    return {
+        "valid_days": n,
+        "latest_date": last_dt,
+        "latest_balance_lots": int(round(last_bal)),
+        "latest_chg_lots": int(round(last_chg)),
+        "latest_sell_lots": int(round(last_sell)) if last_sell is not None else None,
+        "latest_return_lots": int(round(last_ret)) if last_ret is not None else None,
+        "streak_dir": s_dir,
+        "streak_days": streak,
+        "pctile_ready": n >= 60,
+        "pctile": pctile,
+        "tail": [{"d": dt, "bal": int(round(b)), "chg": int(round(c))} for dt, b, c, _, _ in rows[-30:]],
+    }
+
+
+def compute_us_conditional_matrix(
+    us_obj: dict[str, Any] | None,
+    daily_records: list[dict[str, Any]],
+    idx_rows: list[dict[str, Any]],
+    latest_us_market: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """以真實 5~6 年美股收盤日線對齊次日台股，計算隔夜美股 × 台股次日條件勝率矩陣。"""
+    empty_out = {"available": False, "us_span": [], "us_days": 0, "matched_tw_days": 0, "buckets": [], "overnight_hint": None}
+    if not isinstance(us_obj, dict) or not isinstance(us_obj.get("data"), dict):
+        return empty_out
+    udata = us_obj["data"]
+
+    def _sym_map(sym: str) -> dict[str, tuple[float | None, float | None, float | None]]:
+        m: dict[str, tuple[float | None, float | None, float | None]] = {}
+        for r in udata.get(sym) or []:
+            if isinstance(r, list) and len(r) >= 4 and r[0]:
+                m[str(r[0])] = (safe_float(r[1]), safe_float(r[2]), safe_float(r[3]))
+        return m
+
+    sox_m = _sym_map("^SOX")
+    tsm_m = _sym_map("TSM")
+    vix_m = _sym_map("^VIX")
+    us_dates = sorted(sox_m.keys())
+    if len(us_dates) < 60:
+        return empty_out
+
+    matched: list[dict[str, Any]] = []
+    n_tw = len(daily_records)
+    for i in range(1, n_tw):
+        d_tw = daily_records[i]["d"]
+        prev_c = safe_float(idx_rows[i - 1].get("c"))
+        o = safe_float(idx_rows[i].get("o"))
+        c = safe_float(idx_rows[i].get("c"))
+        if not prev_c or not o or not c or prev_c <= 0 or o <= 0:
+            continue
+        pos = bisect.bisect_left(us_dates, d_tw) - 1
+        if pos < 0:
+            continue
+        d_us = us_dates[pos]
+        if (date.fromisoformat(d_tw) - date.fromisoformat(d_us)).days > 5:
+            continue
+        sox_pct = sox_m[d_us][2]
+        tsm_pct = tsm_m[d_us][2] if d_us in tsm_m else None
+        vix_c = vix_m[d_us][1] if d_us in vix_m else None
+        if sox_pct is None:
+            continue
+        gap_pct = (o - prev_c) / prev_c * 100.0
+        intra_pct = (c - o) / o * 100.0
+        close_pct = (c - prev_c) / prev_c * 100.0
+        t1_ret = safe_float(daily_records[i + 1].get("prev_lu_close_ret")) if i + 1 < n_tw else None
+        t1_win = safe_float(daily_records[i + 1].get("prev_lu_win_rate")) if i + 1 < n_tw else None
+        matched.append({
+            "sox": sox_pct, "tsm": tsm_pct, "vix": vix_c,
+            "gap": gap_pct, "intra": intra_pct, "close": close_pct,
+            "lu": float(daily_records[i].get("lu") or 0),
+            "prev_lu_close": safe_float(daily_records[i].get("prev_lu_close_ret")),
+            "prev_lu_stifle": safe_float(daily_records[i].get("prev_lu_stifle_rate")),
+            "t1_ret": t1_ret, "t1_win": t1_win,
+        })
+
+    if not matched:
+        return empty_out
+
+    bucket_defs = [
+        ("baseline", "全樣本基準", lambda r: True),
+        ("sox_up_25", "費半 ≥ +2.5%", lambda r: r["sox"] >= 2.5),
+        ("sox_up_10", "費半 +1.0%～+2.5%", lambda r: 1.0 <= r["sox"] < 2.5),
+        ("sox_flat", "費半 -1.0%～+1.0%", lambda r: -1.0 < r["sox"] < 1.0),
+        ("sox_dn_10", "費半 -2.5%～-1.0%", lambda r: -2.5 < r["sox"] <= -1.0),
+        ("sox_dn_25", "費半 ≤ -2.5%", lambda r: r["sox"] <= -2.5),
+        ("tsm_up_30", "TSM ADR ≥ +3%", lambda r: r["tsm"] is not None and r["tsm"] >= 3.0),
+        ("tsm_dn_30", "TSM ADR ≤ -3%", lambda r: r["tsm"] is not None and r["tsm"] <= -3.0),
+        ("vix_low_15", "VIX < 15（平靜）", lambda r: r["vix"] is not None and r["vix"] < 15.0),
+        ("vix_high_25", "VIX ≥ 25（恐慌）", lambda r: r["vix"] is not None and r["vix"] >= 25.0),
+        ("sox_up2_vix_lo20", "費半≥+2% 且 VIX<20", lambda r: r["sox"] >= 2.0 and r["vix"] is not None and r["vix"] < 20.0),
+        ("sox_dn2_vix_lo20", "費半≤-2% 且 VIX<20", lambda r: r["sox"] <= -2.0 and r["vix"] is not None and r["vix"] < 20.0),
+        ("sox_dn2_vix_hi25", "費半≤-2% 且 VIX≥25", lambda r: r["sox"] <= -2.0 and r["vix"] is not None and r["vix"] >= 25.0),
+    ]
+
+    def _avg(vals: list[float], nd: int = 2) -> float | None:
+        return round(sum(vals) / len(vals), nd) if vals else None
+
+    buckets: list[dict[str, Any]] = []
+    bucket_map: dict[str, dict[str, Any]] = {}
+    for bkey, label, pred in bucket_defs:
+        sub = [r for r in matched if pred(r)]
+        n = len(sub)
+        b_obj = {
+            "key": bkey, "label": label, "n": n,
+            "avg_gap": _avg([r["gap"] for r in sub]),
+            "black_k_rate": round(sum(1 for r in sub if r["intra"] < 0) / n * 100.0, 1) if n else None,
+            "fade_1pct_rate": round(sum(1 for r in sub if r["intra"] <= -1.0) / n * 100.0, 1) if n else None,
+            "day_up_rate": round(sum(1 for r in sub if r["close"] > 0) / n * 100.0, 1) if n else None,
+            "avg_lu": _avg([r["lu"] for r in sub], 1),
+            "prev_lu_close": _avg([r["prev_lu_close"] for r in sub if r["prev_lu_close"] is not None]),
+            "prev_lu_stifle": _avg([r["prev_lu_stifle"] for r in sub if r["prev_lu_stifle"] is not None], 1),
+            "t1_lu_ret": _avg([r["t1_ret"] for r in sub if r["t1_ret"] is not None]),
+            "t1_lu_win_rate": _avg([r["t1_win"] for r in sub if r["t1_win"] is not None], 1),
+        }
+        buckets.append(b_obj)
+        bucket_map[bkey] = b_obj
+
+    # 萃取最新一夜美股行情，匹配歷史勝率桶
+    latest_sox = latest_tsm = latest_vix = None
+    latest_us_date = us_dates[-1]
+    if isinstance(latest_us_market, dict) and isinstance(latest_us_market.get("symbols"), list):
+        for s in latest_us_market["symbols"]:
+            if not isinstance(s, dict):
+                continue
+            sym = str(s.get("symbol") or "").upper()
+            if sym == "^SOX":
+                latest_sox = safe_float(s.get("changePct"))
+            elif sym == "TSM":
+                latest_tsm = safe_float(s.get("changePct"))
+            elif sym == "^VIX":
+                latest_vix = safe_float(s.get("price"))
+        if latest_us_market.get("updated_at"):
+            latest_us_date = str(latest_us_market["updated_at"])[:10]
+    if latest_sox is None:
+        latest_sox = sox_m[us_dates[-1]][2]
+    if latest_tsm is None and us_dates[-1] in tsm_m:
+        latest_tsm = tsm_m[us_dates[-1]][2]
+    if latest_vix is None and us_dates[-1] in vix_m:
+        latest_vix = vix_m[us_dates[-1]][1]
+
+    hint_key = "sox_flat"
+    sev = "neutral"
+    if latest_sox is not None:
+        if latest_sox <= -2.0 and latest_vix is not None and latest_vix >= 25.0:
+            hint_key, sev = "sox_dn2_vix_hi25", "danger"
+        elif latest_sox <= -2.0 and latest_vix is not None and latest_vix < 20.0:
+            hint_key, sev = "sox_dn2_vix_lo20", "warning"
+        elif latest_sox >= 2.0 and latest_vix is not None and latest_vix < 20.0:
+            hint_key, sev = "sox_up2_vix_lo20", "bull"
+        elif latest_sox <= -2.5:
+            hint_key, sev = "sox_dn_25", "danger"
+        elif latest_sox >= 2.5:
+            hint_key, sev = "sox_up_25", "bull"
+        elif latest_tsm is not None and latest_tsm <= -3.0:
+            hint_key, sev = "tsm_dn_30", "warning"
+        elif latest_tsm is not None and latest_tsm >= 3.0:
+            hint_key, sev = "tsm_up_30", "bull"
+        elif latest_vix is not None and latest_vix >= 25.0:
+            hint_key, sev = "vix_high_25", "warning"
+        elif latest_sox <= -1.0:
+            hint_key, sev = "sox_dn_10", "warning"
+        elif latest_sox >= 1.0:
+            hint_key, sev = "sox_up_10", "bull"
+
+    hb = bucket_map.get(hint_key) or bucket_map["baseline"]
+    if hint_key == "sox_dn2_vix_hi25":
+        h_summary = f"昨夜費半急殺＋恐慌飆高：歷史樣本 {hb['n']} 日中開低收黑率 {hb['black_k_rate']}%、全日收紅僅 {hb['day_up_rate']}%，早盤勿急接刀，只盯逆勢活口。"
+    elif hint_key in ("sox_up_25", "sox_up2_vix_lo20", "tsm_up_30"):
+        h_summary = f"昨夜美股強攻：歷史樣本 {hb['n']} 日中全日收紅率 {hb['day_up_rate']}%（收黑 {hb['black_k_rate']}%），唯昨漲停股開高宜留意隔日沖獲利調節。"
+    elif hint_key in ("sox_dn_25", "sox_dn2_vix_lo20", "tsm_dn_30", "vix_high_25"):
+        h_summary = f"昨夜美股偏弱：歷史樣本 {hb['n']} 日中開低收黑率 {hb['black_k_rate']}%、打板 T+1 勝率 {hb['t1_lu_win_rate']}%，宜嚴控追高部位。"
+    else:
+        h_summary = f"昨夜美股波動溫和：歷史樣本 {hb['n']} 日中大盤收黑率 {hb['black_k_rate']}%、全日收紅 {hb['day_up_rate']}%，盤面回歸台股自身主線與籌碼。"
+
+    return {
+        "available": True,
+        "us_span": [us_dates[0], us_dates[-1]],
+        "us_days": len(us_dates),
+        "matched_tw_days": len(matched),
+        "buckets": buckets,
+        "overnight_hint": {
+            "bucket_key": hint_key,
+            "label": hb["label"],
+            "severity": sev,
+            "us_date": latest_us_date,
+            "sox_pct": safe_round(latest_sox, 2),
+            "tsm_pct": safe_round(latest_tsm, 2),
+            "vix": safe_round(latest_vix, 2),
+            "n": hb["n"],
+            "avg_gap": hb["avg_gap"],
+            "black_k_rate": hb["black_k_rate"],
+            "fade_1pct_rate": hb["fade_1pct_rate"],
+            "day_up_rate": hb["day_up_rate"],
+            "prev_lu_close": hb["prev_lu_close"],
+            "prev_lu_stifle": hb["prev_lu_stifle"],
+            "t1_lu_ret": hb["t1_lu_ret"],
+            "t1_lu_win_rate": hb["t1_lu_win_rate"],
+            "summary": h_summary,
+        },
+    }
+
+
+def compute_vip_lu_premium_compare(
+    lu_stock_factions: dict[str, dict[str, dict[str, Any]]],
+    lu_next_day_obs: dict[str, dict[str, tuple[float, float, bool, bool, bool]]],
+) -> list[dict[str, Any]]:
+    """統計近 N 日 VIP 分點『純隔日沖孤軍 vs 波段外資主導 vs 雙強共振』鎖漲股隔日實盤溢價對照。"""
+    groups: dict[str, list[tuple[float, float, bool, bool, bool]]] = {
+        "pure_dt_orphan": [],
+        "smart_led": [],
+        "resonance": [],
+        "other_lu": [],
+    }
+    meta = [
+        ("pure_dt_orphan", "💣 純隔日沖孤軍"),
+        ("smart_led", "🏦 波段／外資主導"),
+        ("resonance", "🔹 雙強共振鎖漲"),
+        ("other_lu", "其他漲停（無明顯VIP）"),
+    ]
+    for dt, day_obs in lu_next_day_obs.items():
+        fac_map = lu_stock_factions.get(dt) or {}
+        for code, obs in day_obs.items():
+            fm = fac_map.get(code)
+            if not fm:
+                groups["other_lu"].append(obs)
+                continue
+            sm = float(fm.get("smart_net_yi") or 0.0)
+            dtp = float(fm.get("dt_pure_net_yi") or 0.0)
+            if dtp >= 0.10 and sm <= 0.0:
+                groups["pure_dt_orphan"].append(obs)
+            elif sm >= 0.15 and dtp <= 0.0:
+                groups["smart_led"].append(obs)
+            elif sm >= 0.15 and dtp >= 0.10:
+                groups["resonance"].append(obs)
+            else:
+                groups["other_lu"].append(obs)
+
+    out: list[dict[str, Any]] = []
+    for gkey, glabel in meta:
+        arr = groups[gkey]
+        n = len(arr)
+        if n == 0:
+            out.append({"key": gkey, "label": glabel, "n": 0, "open_prem": None, "close_ret": None, "win_rate": None, "stifle_rate": None, "cont_lu_rate": None})
+        else:
+            out.append({
+                "key": gkey, "label": glabel, "n": n,
+                "open_prem": round(sum(x[0] for x in arr) / n, 2),
+                "close_ret": round(sum(x[1] for x in arr) / n, 2),
+                "win_rate": round(sum(1 for x in arr if x[2]) / n * 100.0, 1),
+                "stifle_rate": round(sum(1 for x in arr if x[3]) / n * 100.0, 1),
+                "cont_lu_rate": round(sum(1 for x in arr if x[4]) / n * 100.0, 1),
+            })
+    return out
+
+
+def _slim_leader(cand: dict[str, Any]) -> dict[str, Any]:
+    out = {
+        "code": cand["code"],
+        "name": cand["name"],
+        "close": cand["close"],
+        "pct": cand["pct"],
+        "turnover_yi": cand["turnover_yi"],
+        "rs": cand.get("rs"),
+    }
+    if cand.get("is_lu"):
+        out["is_lu"] = True
+    if cand.get("streak", 0) > 0:
+        out["streak"] = cand["streak"]
+    if cand.get("is_disposal"):
+        out["is_disposal"] = True
+    return out
+
+
+def compute_subthemes_payload(
+    rrg_dates: list[str],
+    bench_idx_arr: list[float],
+    subtheme_daily_rets: dict[str, list[list[float]]],
+    subtheme_tv_by_day: list[dict[str, float]],
+    latest_subtheme_stats: dict[str, dict[str, Any]],
+    latest_tot_tv: float,
+    stock_vip_tags: dict[str, dict[str, Any]],
+    fund_map: dict[str, tuple[int, int, float | None]],
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """建置 25 條動能細分次題材 RRG 四象限、純 14 家 VIP 籌碼流向與 Top 5 領頭羊。"""
+    sub_idx_map: dict[str, list[float]] = {}
+    for tid, _, _, _ in SUBTHEMES_SPEC:
+        day_rets = subtheme_daily_rets.get(tid) or []
+        arr, v = [], 100.0
+        for rets in day_rets:
+            v *= (1.0 + ((sum(rets) / len(rets)) if rets else 0.0))
+            arr.append(v)
+        if arr:
+            sub_idx_map[tid] = arr
+
+    r5_map = compute_rrg_snapshot(rrg_dates, sub_idx_map, bench_idx_arr, window=5, trail_len=5)
+    r20_map = compute_rrg_snapshot(rrg_dates, sub_idx_map, bench_idx_arr, window=20, trail_len=5)
+    day_totals = [sum(m.values()) or 1.0 for m in subtheme_tv_by_day]
+    s_len = len(subtheme_tv_by_day)
+
+    payload: list[dict[str, Any]] = []
+    for tid, tname, tdesc, tcodes in SUBTHEMES_SPEC:
+        sd = latest_subtheme_stats.get(tid)
+        if not sd or sd["stock_count"] == 0:
+            continue
+        cands = list(sd["candidates"])
+        cands.sort(key=lambda x: (1 if x["is_lu"] else 0, x["streak"], x["pct"], x["turnover_yi"]), reverse=True)
+        leaders = attach_fundamental_tags([_slim_leader(c) for c in cands[:5]], fund_map)
+
+        smart_net = smart_pos = dt_net = dt_pos = 0.0
+        for code in tcodes:
+            vt = stock_vip_tags.get(code)
+            if not vt:
+                continue
+            smart_net += float(vt.get("smart_net_yi") or 0.0)
+            smart_pos += float(vt.get("smart_pos_yi") or 0.0)
+            dt_net += float(vt.get("dt_pure_net_yi") or 0.0)
+            dt_pos += float(vt.get("dt_pure_pos_yi") or 0.0)
+
+        avg_pct = round(sd["sum_pct"] / sd["pct_cnt"], 2) if sd["pct_cnt"] > 0 else 0.0
+        today_share = round(sd["turnover_yi"] / max(latest_tot_tv, 1.0) * 100.0, 2)
+        prev_shares = [
+            subtheme_tv_by_day[j].get(tid, 0.0) / day_totals[j] * 100.0
+            for j in range(max(0, s_len - 6), max(0, s_len - 1))
+        ]
+        avg_prev_share = (sum(prev_shares) / len(prev_shares)) if prev_shares else today_share
+        ctag = classify_sector_chip_tag(avg_pct, smart_net, smart_pos, dt_pos)
+        payload.append({
+            "id": tid,
+            "name": tname,
+            "desc": tdesc,
+            "stock_count": sd["stock_count"],
+            "is_small": sd["stock_count"] < 5,
+            "turnover_yi": round(sd["turnover_yi"], 2),
+            "turnover_share_pct": today_share,
+            "turnover_share_delta_5d": round(today_share - avg_prev_share, 2),
+            "avg_pct": avg_pct,
+            "lu_cnt": sd["lu_cnt"],
+            "broken_cnt": sd["broken_cnt"],
+            "inst_net_yi": round(sd["inst_net_yi"], 2),
+            "vip_smart_net_yi": round(smart_net, 2),
+            "vip_dt_net_yi": round(dt_net, 2),
+            "chip_tag": ctag["key"],
+            "chip_tag_label": ctag["label"],
+            "short5": r5_map.get(tid),
+            "swing20": r20_map.get(tid),
+            "leaders": leaders,
+        })
+
+    top3 = select_top3_focus_sectors(payload)
+    meta = {
+        "count": len(payload),
+        "editorial_note": SUBTHEMES_EDITORIAL_NOTE,
+        "top3_focus": top3,
+    }
+    return payload, meta
+
+
 # ── 主建置流程 ───────────────────────────────────────────────────────────────
 def build_pulse(
     lab_dir: Path | None,
     screener_dir: Path | None,
     index_file: Path,
     out_dir: Path,
+    fund_dir: Path | None = None,
+    us_file: Path | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
     print("[INFO] Loading sister datasets...")
     dates, days_raw, cols = load_lab_history(lab_dir)
@@ -1510,6 +2217,17 @@ def build_pulse(
         f"{RAW_SCREENER_BASE}/data/macro.json",
     ) or {}
     merged_brokers = load_merged_brokers(lab_dir, screener_dir)
+    fund_map, fund_meta = load_fundamental_api(fund_dir)
+    sbl_daily_totals = load_sbl_daily_totals(lab_dir)
+
+    us_path = us_file if us_file is not None else (out_dir / "us_history.json.gz")
+    us_obj: dict[str, Any] | None = None
+    if us_path.exists():
+        try:
+            with gzip.open(us_path, "rt", encoding="utf-8") as fp:
+                us_obj = json.load(fp)
+        except Exception as exc:
+            print(f"[WARN] Failed reading {us_path}: {exc}")
 
     official_index_days: dict[str, dict[str, Any]] = {}
     index_source_status: dict[str, Any] = {}
@@ -1524,7 +2242,21 @@ def build_pulse(
 
     macro_archive_path = out_dir / "macro_archive.json.gz"
     macro_archive = merge_macro_archive(macro_archive_path, macro_raw)
+    # 增量合併 SBL 全市場借券餘額日彙總（絕不覆寫既有歷史非空欄位）
+    if sbl_daily_totals:
+        arch_days = macro_archive.setdefault("days", {})
+        for dt, sv in sbl_daily_totals.items():
+            dst = arch_days.setdefault(dt, {"date": dt})
+            for k, v in sv.items():
+                if v is not None:
+                    dst[k] = v
+        s_dates = sorted(arch_days.keys())
+        macro_archive["days_count"] = len(s_dates)
+        macro_archive["date_range"] = [s_dates[0], s_dates[-1]] if s_dates else []
+        macro_archive["days"] = {dt: arch_days[dt] for dt in s_dates}
+
     macro_cov = summarize_macro_coverage(macro_archive, official_index_days)
+    sbl_summary = summarize_sbl_streak(macro_archive.get("days") or {})
 
     code_to_sector: dict[str, str] = {}
     screener_meta: dict[str, dict[str, Any]] = {}
@@ -1543,6 +2275,12 @@ def build_pulse(
         if cl is not None and cl > 0:
             fallback_prices[code] = cl
 
+    # 25 條次題材反查表
+    subtheme_code_to_ids: dict[str, list[str]] = defaultdict(list)
+    for tid, _, _, tcodes in SUBTHEMES_SPEC:
+        for tc in tcodes:
+            subtheme_code_to_ids[tc].append(tid)
+
     print(f"[INFO] Computing v{VERSION} daily metrics across {len(dates)} trading days...")
     n_days = len(dates)
     first_seen_idx: dict[str, int] = {}
@@ -1552,6 +2290,7 @@ def build_pulse(
     adj_close_hist: dict[str, list[float]] = {}
     streak_map: dict[str, int] = {}
     prev_lu_codes: set[str] = set()
+    prev_high_board_codes: set[str] = set()
 
     adl_all = adl_twse = adl_otc = 0
     eqw_all_val = eqw_twse_val = eqw_otc_val = 100.0
@@ -1561,15 +2300,21 @@ def build_pulse(
 
     daily_records: list[dict[str, Any]] = []
     lu_codes_by_date: dict[str, set[str]] = {}
+    lu_next_day_obs: dict[str, dict[str, tuple[float, float, bool, bool, bool]]] = defaultdict(dict)
+    hb_hist: list[dict[str, Any]] = []
+    cap_style_hist: list[dict[str, Any]] = []
+
     rrg_start_idx = max(0, n_days - 260)
     sector_daily_rets: dict[str, list[list[float]]] = defaultdict(lambda: [[] for _ in range(n_days - rrg_start_idx)])
+    subtheme_daily_rets: dict[str, list[list[float]]] = {tid: [[] for _ in range(n_days - rrg_start_idx)] for tid, _, _, _ in SUBTHEMES_SPEC}
     all_ord_daily_rets = [0.0] * (n_days - rrg_start_idx)
     all_ord_daily_cnt = [0] * (n_days - rrg_start_idx)
     sector_stock_counts: dict[str, set[str]] = defaultdict(set)
 
-    # 追蹤近 10 日產業成交比重（用於計算 5 日資金斜率）
     share_start_idx = max(0, n_days - 10)
     sector_tv_by_day: list[dict[str, float]] = [{} for _ in range(n_days - share_start_idx)]
+    subtheme_tv_by_day: list[dict[str, float]] = [{} for _ in range(n_days - share_start_idx)]
+    cap_style_start_idx = max(0, n_days - 20)
 
     pending_t1: dict[int, list[tuple[int, str]]] = defaultdict(list)
     pending_t3: dict[int, list[tuple[int, str, float]]] = defaultdict(list)
@@ -1585,6 +2330,10 @@ def build_pulse(
     latest_sector_stats: dict[str, dict[str, Any]] = defaultdict(
         lambda: {"stock_count": 0, "turnover_yi": 0.0, "sum_pct": 0.0, "pct_cnt": 0, "lu_cnt": 0, "broken_cnt": 0, "inst_net_yi": 0.0, "candidates": []}
     )
+    latest_subtheme_stats: dict[str, dict[str, Any]] = {
+        tid: {"stock_count": 0, "turnover_yi": 0.0, "sum_pct": 0.0, "pct_cnt": 0, "lu_cnt": 0, "broken_cnt": 0, "inst_net_yi": 0.0, "candidates": []}
+        for tid, _, _, _ in SUBTHEMES_SPEC
+    }
     latest_sector_lu: dict[str, int] = defaultdict(int)
     latest_sector_strong_tv: dict[str, float] = defaultdict(float)
     latest_streak_raw: list[dict[str, Any]] = []
@@ -1598,8 +2347,11 @@ def build_pulse(
 
     for d_idx, dt in enumerate(dates):
         rows = days_raw[dt]
+        prev_dt = dates[d_idx - 1] if d_idx > 0 else None
+        prev_lu_cnt = len(prev_lu_codes)
         lu_cnt = ld_cnt = broken_cnt = one_word_cnt = 0
         cur_lu_codes: set[str] = set()
+        cur_high_board_codes: set[str] = set()
         new_streak_map: dict[str, int] = {}
         raw_max_st = 0
         liq_max_st = 0
@@ -1608,8 +2360,16 @@ def build_pulse(
         prev_lu_close_rets: list[float] = []
         prev_lu_wins = prev_lu_stifles = 0
 
-        prev_first_board_codes = {c for c in prev_lu_codes if streak_map.get(c, 0) == 1}
         promo_1to2_base = promo_1to2_hit = 0
+        promo_2to3_base = promo_2to3_hit = 0
+        promo_3plus_base = promo_3plus_hit = 0
+        hb_base = hb_cont = hb_mild = hb_nuke = 0
+        hb_nuke_codes_today: list[str] = []
+
+        cs_lu_px = {"lt50": 0, "mid50_200": 0, "gt200": 0}
+        cs_tv_px = {"lt50": 0.0, "mid50_200": 0.0, "gt200": 0.0}
+        cs_lu_tv = {"lt2": 0, "mid2_20": 0, "ge20": 0}
+        cs_tv_tv = {"lt2": 0.0, "mid2_20": 0.0, "ge20": 0.0}
 
         def _empty_b() -> dict[str, int]:
             return {"ma5_n": 0, "ma5_d": 0, "ma20_n": 0, "ma20_d": 0, "ma60_n": 0, "ma60_d": 0, "adv": 0, "dec": 0, "flat": 0, "nh60": 0, "nl60": 0}
@@ -1660,6 +2420,10 @@ def build_pulse(
                 if sec_s and sec_s != "ETF":
                     sb = sector_tv_by_day[d_idx - share_start_idx]
                     sb[sec_s] = sb.get(sec_s, 0.0) + tv_yi
+                if code in subtheme_code_to_ids:
+                    tb = subtheme_tv_by_day[d_idx - share_start_idx]
+                    for tid in subtheme_code_to_ids[code]:
+                        tb[tid] = tb.get(tid, 0.0) + tv_yi
 
             is_new_listing = False
             if code not in first_seen_idx:
@@ -1716,7 +2480,8 @@ def build_pulse(
                 status = classify_limit_status(o, h, l, c, lim_ref)
                 if status["valid"]:
                     pct_for_broad = status["pct"]
-                    if status["limit_up"]:
+                    is_lu_cur = bool(status["limit_up"])
+                    if is_lu_cur:
                         lu_cnt += 1
                         cur_lu_codes.add(code)
                         st_num = (streak_map.get(code, 0) + 1) if (code in prev_lu_codes) else 1
@@ -1729,10 +2494,23 @@ def build_pulse(
                         is_liq = (tv_yi >= 0.5) and (not is_ow or vol >= 100.0)
                         if is_liq and st_num > liq_max_st:
                             liq_max_st = st_num
+                        if is_liq and st_num >= 3:
+                            cur_high_board_codes.add(code)
                     elif status["broken_board"]:
                         broken_cnt += 1
                     if status["limit_down"]:
                         ld_cnt += 1
+
+                    # 資金風格偏好統計（近 20 日）
+                    if d_idx >= cap_style_start_idx and (is_lu_cur or pct_for_broad >= 3.0):
+                        px_b = "lt50" if c < 50.0 else ("mid50_200" if c <= 200.0 else "gt200")
+                        tv_b = "lt2" if tv_yi < 2.0 else ("mid2_20" if tv_yi < 20.0 else "ge20")
+                        if is_lu_cur:
+                            cs_lu_px[px_b] += 1
+                            cs_lu_tv[tv_b] += 1
+                        if pct_for_broad >= 3.0:
+                            cs_tv_px[px_b] += tv_yi
+                            cs_tv_tv[tv_b] += tv_yi
 
                     if code in prev_lu_codes:
                         open_prem = (o - lim_ref) / lim_ref * 100.0
@@ -1747,10 +2525,31 @@ def build_pulse(
                                 prev_lu_stifles += 1
                             if code in t1_targets:
                                 sig_t1_obs[t1_targets[code]].append((open_prem, close_ret, close_ret > 0, stf_flag))
-                        if code in prev_first_board_codes:
+                            if prev_dt and prev_dt in vip_date_set:
+                                lu_next_day_obs[prev_dt][code] = (open_prem, close_ret, close_ret > 0, stf_flag, is_lu_cur)
+                        ps = streak_map.get(code, 0)
+                        if ps == 1:
                             promo_1to2_base += 1
-                            if status["limit_up"]:
+                            if is_lu_cur:
                                 promo_1to2_hit += 1
+                        elif ps == 2:
+                            promo_2to3_base += 1
+                            if is_lu_cur:
+                                promo_2to3_hit += 1
+                        elif ps >= 3:
+                            promo_3plus_base += 1
+                            if is_lu_cur:
+                                promo_3plus_hit += 1
+
+                    if code in prev_high_board_codes:
+                        hb_base += 1
+                        if is_lu_cur:
+                            hb_cont += 1
+                        elif status["limit_down"] or pct_for_broad <= -5.0:
+                            hb_nuke += 1
+                            hb_nuke_codes_today.append(f"{code} {name}({pct_for_broad:+.1f}%)")
+                        else:
+                            hb_mild += 1
 
             if code in t3_targets:
                 for sig_i, entry_adj in t3_targets[code]:
@@ -1785,6 +2584,9 @@ def build_pulse(
                     sec = code_to_sector.get(code)
                     if sec and sec != "ETF":
                         sector_daily_rets[sec][ri].append(pct_for_broad / 100.0)
+                    if code in subtheme_code_to_ids:
+                        for tid in subtheme_code_to_ids[code]:
+                            subtheme_daily_rets[tid][ri].append(pct_for_broad / 100.0)
 
             hl_len = len(hl_list)
             tgt_m = b_twse if mkt == "TWSE" else b_otc
@@ -1825,7 +2627,13 @@ def build_pulse(
 
                 latest_day_stock_stats[code] = {
                     "name": name, "sector": sec or "未分類", "close": c, "pct": pct_show,
-                    "turnover_yi": tv_yi, "is_lu": is_lu_now, "inst_yi": inst_yi_stock,
+                    "turnover_yi": tv_yi, "is_lu": is_lu_now, "is_broken": is_br_now, "inst_yi": inst_yi_stock,
+                }
+                cand_obj = {
+                    "code": code, "name": name, "close": round(c, 2), "pct": round(pct_show, 2),
+                    "turnover_yi": round(tv_yi, 2), "vol": int(round(vol)),
+                    "is_lu": is_lu_now, "is_broken": is_br_now, "streak": new_streak_map.get(code, 0),
+                    "rs": rs_val, "is_disposal": bool(sm.get("isDisposal")), "is_notice": bool(sm.get("isNotice")),
                 }
                 if sec and sec != "ETF":
                     sector_stock_counts[sec].add(code)
@@ -1842,13 +2650,22 @@ def build_pulse(
                         sd["broken_cnt"] += 1
                     if pct_show >= 3.0:
                         latest_sector_strong_tv[sec] += tv_yi
-                    sd["candidates"].append({
-                        "code": code, "name": name, "close": round(c, 2), "pct": round(pct_show, 2),
-                        "turnover_yi": round(tv_yi, 2), "vol": int(round(vol)),
-                        "is_lu": is_lu_now, "is_broken": is_br_now, "streak": new_streak_map.get(code, 0),
-                        "rs": rs_val, "is_disposal": bool(sm.get("isDisposal")), "is_notice": bool(sm.get("isNotice")),
-                    })
+                    sd["candidates"].append(cand_obj)
                     latest_stock_lookup_raw[code] = (name, round(pct_show, 2), sec, 1 if is_lu_now else 0)
+
+                if code in subtheme_code_to_ids:
+                    for tid in subtheme_code_to_ids[code]:
+                        td = latest_subtheme_stats[tid]
+                        td["stock_count"] += 1
+                        td["turnover_yi"] += tv_yi
+                        td["sum_pct"] += pct_show
+                        td["pct_cnt"] += 1
+                        td["inst_net_yi"] += inst_yi_stock
+                        if is_lu_now:
+                            td["lu_cnt"] += 1
+                        if is_br_now:
+                            td["broken_cnt"] += 1
+                        td["candidates"].append(dict(cand_obj))
 
                 if is_lu_now:
                     st_num = new_streak_map.get(code, 1)
@@ -1883,6 +2700,10 @@ def build_pulse(
                 if d_idx <= n_days - 6:
                     pending_t5[d_idx + 5].append((d_idx, code, adj_close_hist[code][-1]))
 
+        hb_hist.append({"d": dt, "base": hb_base, "cont": hb_cont, "mild": hb_mild, "nuke": hb_nuke, "nuke_codes": hb_nuke_codes_today})
+        if d_idx >= cap_style_start_idx:
+            cap_style_hist.append({"lu_px": cs_lu_px, "tv_px": cs_tv_px, "lu_tv": cs_lu_tv, "tv_tv": cs_tv_tv})
+
         eqw_all_val *= (1.0 + (sum(rets_all) / len(rets_all) if rets_all else 0.0))
         eqw_twse_val *= (1.0 + (sum(rets_twse) / len(rets_twse) if rets_twse else 0.0))
         eqw_otc_val *= (1.0 + (sum(rets_otc) / len(rets_otc) if rets_otc else 0.0))
@@ -1906,6 +2727,8 @@ def build_pulse(
         eff_max_streak = liq_max_st if liq_max_st > 0 else raw_max_st
         max_streak_fallback = (liq_max_st == 0 and raw_max_st > 0)
         promo_1to2_rate = round(promo_1to2_hit / promo_1to2_base * 100.0, 1) if promo_1to2_base > 0 else None
+        promo_2to3_rate = round(promo_2to3_hit / promo_2to3_base * 100.0, 1) if promo_2to3_base > 0 else None
+        promo_3plus_rate = round(promo_3plus_hit / promo_3plus_base * 100.0, 1) if promo_3plus_base > 0 else None
 
         turnover_hist.append(turnover_yi)
         ma20_tv = sum(turnover_hist[-20:]) / min(20, len(turnover_hist))
@@ -1931,7 +2754,7 @@ def build_pulse(
             prev_lu_close_ret=prev_lu_close_ret, prev_lu_win_rate=prev_lu_win_rate,
             prev_lu_stifle_rate=prev_lu_stifle_rate, pct_ma20=pct_ma20_all,
             pct_ma5=pct_ma5_all, max_streak=eff_max_streak, vol_ratio_20d=vol_ratio_20d,
-            max_streak_raw=raw_max_st,
+            max_streak_raw=raw_max_st, prev_lu_cnt=prev_lu_cnt,
         )
 
         daily_records.append({
@@ -1939,6 +2762,8 @@ def build_pulse(
             "one_word": one_word_cnt, "one_word_ratio": one_word_ratio, "lock_rate": lock_rate_pct,
             "max_streak": eff_max_streak, "max_streak_raw": raw_max_st, "max_streak_fallback": max_streak_fallback,
             "promo_1to2_hit": promo_1to2_hit, "promo_1to2_base": promo_1to2_base, "promo_1to2_rate": promo_1to2_rate,
+            "promo_2to3_hit": promo_2to3_hit, "promo_2to3_base": promo_2to3_base, "promo_2to3_rate": promo_2to3_rate,
+            "promo_3plus_hit": promo_3plus_hit, "promo_3plus_base": promo_3plus_base, "promo_3plus_rate": promo_3plus_rate,
             "prev_lu_n": prev_lu_n, "prev_lu_open_prem": prev_lu_open_prem,
             "prev_lu_close_ret": prev_lu_close_ret, "prev_lu_win_rate": prev_lu_win_rate,
             "prev_lu_stifle_rate": prev_lu_stifle_rate, "temp": temp, "temp_breakdown": breakdown,
@@ -1954,19 +2779,25 @@ def build_pulse(
             "margin_lots_chg": int(round(margin_lots_chg)),
         })
         prev_lu_codes = cur_lu_codes
+        prev_high_board_codes = cur_high_board_codes
         streak_map = new_streak_map
 
-    # ── 補充指數、3 日 EMA 平滑、v1.1 階段閘門、空頭降階保護與 6 年校準 ──
+    # ── 補充指數、3 日 EMA 平滑、v2.0 階段閘門、統一空頭降階與每日等權 6 年校準 ──
     idx_rows, index_source = splice_index_series(
         dates, official_index_days, macro_archive.get("days") or {}, eqw_all_series, eqw_twse_series, eqw_otc_series
     )
     lab_regime_latest = scorecard.get("current_regime")
-    stage_buckets: dict[str, dict[str, Any]] = {
-        k: {"days": 0, "t1_open": [], "t1_close": [], "t1_wins": 0, "t1_stifles": 0, "t3_ret": [], "t3_wins": 0}
-        for k in STAGE_META
+
+    def _new_calib_bucket() -> dict[str, Any]:
+        return {"days": 0, "sample_stocks": 0, "t1_open": [], "t1_close": [], "t1_win": [], "t1_stifle": [], "t3_ret": [], "t3_win": []}
+
+    stage_buckets: dict[str, dict[str, Any]] = {k: _new_calib_bucket() for k in STAGE_META}
+    bear_split_buckets: dict[str, dict[str, dict[str, Any]]] = {
+        k: {"normal": _new_calib_bucket(), "bear": _new_calib_bucket()} for k in STAGE_META
     }
 
     ema3_prev = 0.0
+    prev_stage_loop: str | None = None
     for i, rec in enumerate(daily_records):
         op5 = [daily_records[j]["prev_lu_open_prem"] for j in range(max(0, i - 4), i + 1) if daily_records[j]["prev_lu_open_prem"] is not None]
         cl5 = [daily_records[j]["prev_lu_close_ret"] for j in range(max(0, i - 4), i + 1) if daily_records[j]["prev_lu_close_ret"] is not None]
@@ -1978,14 +2809,6 @@ def build_pulse(
         rec["temp_ema3"] = round(ema3, 1)
         rec["temp_delta_5d"] = round(rec["temp"] - daily_records[i - 5]["temp"], 1) if i >= 5 else 0.0
         rec["temp_ema3_delta_5d"] = round(rec["temp_ema3"] - daily_records[i - 5]["temp_ema3"], 1) if i >= 5 else 0.0
-
-        stage = classify_stage(
-            temp=rec["temp"], temp_ema3=rec["temp_ema3"], temp_ema3_delta_5d=rec["temp_ema3_delta_5d"],
-            lu_cnt=rec["lu"], ld_cnt=rec["ld"], broken_cnt=rec["broken"], lock_rate_pct=rec["lock_rate"],
-            prev_lu_stifle_rate=rec["prev_lu_stifle_rate"], prev_lu_close_ret=rec["prev_lu_close_ret"],
-            pct_ma20=rec["pct_ma20"],
-        )
-        rec["stage"] = stage
 
         tc, oc = idx_rows[i]["c"], idx_rows[i]["otc_c"]
         t_win = [idx_rows[j]["c"] for j in range(max(0, i - 19), i + 1) if idx_rows[j]["c"]]
@@ -2000,6 +2823,7 @@ def build_pulse(
         rec["taiex"] = safe_round(tc, 2)
         rec["taiex_pct"] = safe_round(idx_rows[i]["pct"], 2)
         rec["taiex_ma20"] = safe_round(t_ma20, 2)
+        rec["taiex_vs_ma20_pct"] = round((tc - t_ma20) / t_ma20 * 100.0, 2) if (tc and t_ma20 and t_ma20 > 0) else None
         rec["otc"] = safe_round(oc, 2)
         rec["otc_pct"] = safe_round(idx_rows[i]["otc_pct"], 2)
         rec["otc_idx_ma20"] = safe_round(o_ma20, 2)
@@ -2007,56 +2831,164 @@ def build_pulse(
         rec["div_alert"] = div_alert
         rec["div_reasons"] = div_reasons
 
-        day_regime = lab_regime_latest if i == latest_idx else (
-            "bear" if (t_ma20 is not None and o_ma20 is not None and tc < t_ma20 and oc < o_ma20) else "neutral"
+        stage = classify_stage(
+            temp=rec["temp"], temp_ema3=rec["temp_ema3"], temp_ema3_delta_5d=rec["temp_ema3_delta_5d"],
+            lu_cnt=rec["lu"], ld_cnt=rec["ld"], broken_cnt=rec["broken"], lock_rate_pct=rec["lock_rate"],
+            prev_lu_stifle_rate=rec["prev_lu_stifle_rate"], prev_lu_close_ret=rec["prev_lu_close_ret"],
+            pct_ma20=rec["pct_ma20"],
+            prev_temp=(daily_records[i - 1]["temp"] if i > 0 else None),
+            taiex_pct=idx_rows[i]["pct"],
+            prev_stage=prev_stage_loop,
         )
-        rec["bear_override"] = compute_bear_override(stage, rec["pct_ma20"], tc, t_ma20, oc, o_ma20, day_regime)
+        prev_stage_loop = stage
+        rec["stage"] = stage
+        rec["bear_override"] = compute_bear_override(stage, rec["pct_ma20"], tc, t_ma20, oc, o_ma20, lab_regime_latest)
 
-        if 20 <= i <= n_days - 4 and i in sig_t1_obs:
+        # v2.0 每日等權校準（納入 lu==0 冰點日，剔除冷啟動前 20 日與末尾 3 日）
+        if 20 <= i <= n_days - 4:
             sb = stage_buckets[stage]
             sb["days"] += 1
-            for op, cl, win, stifle in sig_t1_obs[i]:
-                sb["t1_open"].append(op)
-                sb["t1_close"].append(cl)
-                if win:
-                    sb["t1_wins"] += 1
-                if stifle:
-                    sb["t1_stifles"] += 1
-            for r3, w3 in sig_t3_obs.get(i, []):
-                sb["t3_ret"].append(r3)
-                if w3:
-                    sb["t3_wins"] += 1
+            split_key = "bear" if rec["bear_override"] else "normal"
+            bb = bear_split_buckets[stage][split_key]
+            bb["days"] += 1
+            o1 = sig_t1_obs.get(i, [])
+            if o1:
+                n1 = len(o1)
+                d_op = sum(x[0] for x in o1) / n1
+                d_cl = sum(x[1] for x in o1) / n1
+                d_win = sum(1 for x in o1 if x[2]) / n1 * 100.0
+                d_stf = sum(1 for x in o1 if x[3]) / n1 * 100.0
+                for target in (sb, bb):
+                    target["sample_stocks"] += n1
+                    target["t1_open"].append(d_op)
+                    target["t1_close"].append(d_cl)
+                    target["t1_win"].append(d_win)
+                    target["t1_stifle"].append(d_stf)
+            o3 = sig_t3_obs.get(i, [])
+            if o3:
+                n3 = len(o3)
+                d_r3 = sum(x[0] for x in o3) / n3
+                d_w3 = sum(1 for x in o3 if x[1]) / n3 * 100.0
+                for target in (sb, bb):
+                    target["t3_ret"].append(d_r3)
+                    target["t3_win"].append(d_w3)
+
+    def _finalize_bucket(sk: str, sb: dict[str, Any], total_d: int) -> dict[str, Any]:
+        n1_d, n3_d = len(sb["t1_close"]), len(sb["t3_ret"])
+        return {
+            "stage": sk, "label": STAGE_META[sk]["label"], "days": sb["days"],
+            "day_share_pct": round(sb["days"] / total_d * 100.0, 1) if total_d > 0 else 0.0,
+            "sample_stocks": sb["sample_stocks"],
+            "sample_days_t1": n1_d,
+            "t1_open_prem": round(sum(sb["t1_open"]) / n1_d, 2) if n1_d > 0 else None,
+            "t1_close_ret": round(sum(sb["t1_close"]) / n1_d, 2) if n1_d > 0 else None,
+            "t1_win_rate": round(sum(sb["t1_win"]) / n1_d, 1) if n1_d > 0 else None,
+            "t1_stifle_rate": round(sum(sb["t1_stifle"]) / n1_d, 1) if n1_d > 0 else None,
+            "t3_ret": round(sum(sb["t3_ret"]) / n3_d, 2) if n3_d > 0 else None,
+            "t3_win_rate": round(sum(sb["t3_win"]) / n3_d, 1) if n3_d > 0 else None,
+        }
 
     total_calib_days = sum(b["days"] for b in stage_buckets.values())
-    stage_calibration = []
-    for sk in ("ice", "startup", "main_rally", "climax", "ebb"):
-        sb = stage_buckets[sk]
-        n1, n3 = len(sb["t1_close"]), len(sb["t3_ret"])
-        stage_calibration.append({
-            "stage": sk, "label": STAGE_META[sk]["label"], "days": sb["days"],
-            "day_share_pct": round(sb["days"] / total_calib_days * 100.0, 1) if total_calib_days > 0 else 0.0,
-            "sample_stocks": n1,
-            "t1_open_prem": round(sum(sb["t1_open"]) / n1, 2) if n1 > 0 else None,
-            "t1_close_ret": round(sum(sb["t1_close"]) / n1, 2) if n1 > 0 else None,
-            "t1_win_rate": round(sb["t1_wins"] / n1 * 100.0, 1) if n1 > 0 else None,
-            "t1_stifle_rate": round(sb["t1_stifles"] / n1 * 100.0, 1) if n1 > 0 else None,
-            "t3_ret": round(sum(sb["t3_ret"]) / n3, 2) if n3 > 0 else None,
-            "t3_win_rate": round(sb["t3_wins"] / n3 * 100.0, 1) if n3 > 0 else None,
-        })
+    stage_calibration = [_finalize_bucket(sk, stage_buckets[sk], total_calib_days) for sk in ("ice", "startup", "main_rally", "climax", "ebb")]
+    stage_calibration_bear_split = {
+        sk: {
+            "normal": _finalize_bucket(sk, bear_split_buckets[sk]["normal"], total_calib_days),
+            "bear": _finalize_bucket(sk, bear_split_buckets[sk]["bear"], total_calib_days),
+        }
+        for sk in ("main_rally", "climax")
+    }
 
-    # ── 6 年歷史相似盤勢鏡像（Historical Twins）──
+    # ── 動能微結構 2.0：高標核按鈕、完整連板晉級漏斗、資金風格偏好 ──
+    hb_today = hb_hist[-1] if hb_hist else {"base": 0, "cont": 0, "mild": 0, "nuke": 0, "nuke_codes": []}
+    hb_20 = hb_hist[-20:]
+    hb20_base = sum(x["base"] for x in hb_20)
+    hb20_cont = sum(x["cont"] for x in hb_20)
+    hb20_nuke = sum(x["nuke"] for x in hb_20)
+    high_board_nuke = {
+        "today_base": hb_today["base"],
+        "today_cont_cnt": hb_today["cont"],
+        "today_mild_cnt": hb_today["mild"],
+        "today_nuke_cnt": hb_today["nuke"],
+        "today_nuke_codes": hb_today["nuke_codes"][:5],
+        "alert": hb_today["nuke"] >= 2,
+        "avg20_base": hb20_base,
+        "avg20_nuke_rate": round(hb20_nuke / hb20_base * 100.0, 1) if hb20_base > 0 else None,
+        "avg20_survival_rate": round((hb20_base - hb20_nuke) / hb20_base * 100.0, 1) if hb20_base > 0 else None,
+        "avg20_cont_rate": round(hb20_cont / hb20_base * 100.0, 1) if hb20_base > 0 else None,
+    }
+
+    def _agg_promo(recs: list[dict[str, Any]], key: str) -> dict[str, Any]:
+        h = sum(int(r.get(f"{key}_hit") or 0) for r in recs)
+        b = sum(int(r.get(f"{key}_base") or 0) for r in recs)
+        return {"hit": h, "base": b, "rate": round(h / b * 100.0, 1) if b > 0 else None}
+
+    latest_rec_pre = daily_records[-1]
+    promotion_funnel = {
+        "today": {
+            "p12": {"hit": latest_rec_pre["promo_1to2_hit"], "base": latest_rec_pre["promo_1to2_base"], "rate": latest_rec_pre["promo_1to2_rate"]},
+            "p23": {"hit": latest_rec_pre["promo_2to3_hit"], "base": latest_rec_pre["promo_2to3_base"], "rate": latest_rec_pre["promo_2to3_rate"]},
+            "p3p": {"hit": latest_rec_pre["promo_3plus_hit"], "base": latest_rec_pre["promo_3plus_base"], "rate": latest_rec_pre["promo_3plus_rate"]},
+        },
+        "avg20": {
+            "p12": _agg_promo(daily_records[-20:], "promo_1to2"),
+            "p23": _agg_promo(daily_records[-20:], "promo_2to3"),
+            "p3p": _agg_promo(daily_records[-20:], "promo_3plus"),
+        },
+    }
+
+    def _agg_style(items: list[dict[str, Any]]) -> dict[str, Any]:
+        lpx = {"lt50": 0, "mid50_200": 0, "gt200": 0}
+        tpx = {"lt50": 0.0, "mid50_200": 0.0, "gt200": 0.0}
+        ltv = {"lt2": 0, "mid2_20": 0, "ge20": 0}
+        ttv = {"lt2": 0.0, "mid2_20": 0.0, "ge20": 0.0}
+        for it in items:
+            for k in lpx:
+                lpx[k] += it["lu_px"][k]
+                tpx[k] += it["tv_px"][k]
+            for k in ltv:
+                ltv[k] += it["lu_tv"][k]
+                ttv[k] += it["tv_tv"][k]
+        def _share(m: dict[str, Any]) -> dict[str, float]:
+            tot = sum(m.values())
+            return {k: (round(v / tot * 100.0, 1) if tot > 0 else 0.0) for k, v in m.items()}
+        return {"lu_by_price": _share(lpx), "tv_by_price": _share(tpx), "lu_by_tv": _share(ltv), "tv_by_tv": _share(ttv)}
+
+    capital_style = {"d5": _agg_style(cap_style_hist[-5:]), "d20": _agg_style(cap_style_hist[-20:])}
+    microstructure = {
+        "high_board_nuke": high_board_nuke,
+        "promotion_funnel": promotion_funnel,
+        "capital_style": capital_style,
+    }
+
+    # ── 6 年歷史相似盤勢鏡像（Historical Twins v2.0）──
     historical_twins = compute_historical_twins(daily_records, sig_t1_obs, sig_t3_obs, sig_t5_obs, exclude_recent_days=20, top_k=5)
 
-    # ── VIP 27 家分點溫度計 + 留倉 + 高危倒貨名單 Top 10 ──
-    print("[INFO] Aggregating 27 VIP brokers (overnight lock-in & dump watchlist)...")
+    # ── 美股隔夜 × 台股次日 5~6 年條件勝率矩陣 ──
+    us_cond_matrix = compute_us_conditional_matrix(us_obj, daily_records, idx_rows, macro_raw.get("us_market"))
+
+    # ── VIP 27 家分點溫度計 + 留倉 + 純 14 家高危倒貨 Top 10 + 鎖漲溢價對照 ──
+    print("[INFO] Aggregating 27 VIP brokers (pure-14 isolation & LU premium compare)...")
     vip_data = aggregate_vip_brokers(
         merged_brokers, vip_price_lookup, fallback_prices, code_to_sector,
         lu_codes_by_date=lu_codes_by_date, latest_day_stock_stats=latest_day_stock_stats,
     )
     stock_vip_tags = vip_data.pop("latest_stock_vip_tags", {})
+    vip_sec_flows = vip_data.pop("latest_sector_flows", {})
+    lu_stock_factions = vip_data.pop("lu_stock_factions", {})
+    vip_data["lu_premium_compare"] = compute_vip_lu_premium_compare(lu_stock_factions, lu_next_day_obs)
+    attach_fundamental_tags(vip_data.get("dump_watchlist") or [], fund_map)
+    vip_series_keys = (
+        "d", "foreign_net", "swing_net", "daytrade_net",
+        "foreign_heavy", "swing_heavy", "daytrade_pure_heavy",
+        "dt_pure_overnight_yi", "dt_pure_lu_overnight_yi", "dt_hq_overnight_yi",
+    )
+    vip_data["series"] = [
+        {k: row[k] for k in vip_series_keys if k in row}
+        for row in (vip_data.get("series") or [])[-120:]
+    ]
 
-    # ── 35 官方產業 RRG + 5 日資金斜率 + 籌碼標籤 ──
-    print("[INFO] Computing 35-sector RRG, 5d share delta & mainline HHI...")
+    # ── 35 官方產業 & 25 條動能細分次題材 RRG + 5 日資金斜率 + 籌碼標籤 ──
+    print("[INFO] Computing 35-sector & 25-subtheme RRG, 5d share delta & mainline HHI...")
     rrg_dates = dates[rrg_start_idx:]
     bench_idx_arr: list[float] = []
     b_val = 100.0
@@ -2078,18 +3010,17 @@ def build_pulse(
     rrg_swing20 = compute_rrg_snapshot(rrg_dates, sec_idx_map, bench_idx_arr, window=20, trail_len=5)
     mainline = compute_mainline_concentration(dict(latest_sector_lu), dict(latest_sector_strong_tv))
 
-    # 產業近 5 日成交比重平均（用於計算 turnover_share_delta_5d）
     day_totals_share = [sum(m.values()) or 1.0 for m in sector_tv_by_day]
     latest_tot_tv = sum(sd["turnover_yi"] for sd in latest_sector_stats.values()) or 1.0
     sector_names_sorted = sorted(latest_sector_stats.keys())
     sector_id_map = {sec: i for i, sec in enumerate(sector_names_sorted)}
     sectors_payload: list[dict[str, Any]] = []
-    vip_sec_flows = vip_data.pop("latest_sector_flows", {})
 
     for sec in sector_names_sorted:
         sd = latest_sector_stats[sec]
         cands = sd["candidates"]
         cands.sort(key=lambda x: (1 if x["is_lu"] else 0, x["streak"], x["pct"], x["turnover_yi"]), reverse=True)
+        leaders = attach_fundamental_tags([_slim_leader(c) for c in cands[:6]], fund_map)
         vf = vip_sec_flows.get(sec) or {"smart_net_yi": 0.0, "smart_pos_yi": 0.0, "dt_net_yi": 0.0, "dt_pos_yi": 0.0}
         avg_pct = round(sd["sum_pct"] / sd["pct_cnt"], 2) if sd["pct_cnt"] > 0 else 0.0
         today_share = round(sd["turnover_yi"] / latest_tot_tv * 100.0, 2)
@@ -2109,8 +3040,13 @@ def build_pulse(
             "lu_cnt": sd["lu_cnt"], "broken_cnt": sd["broken_cnt"], "inst_net_yi": round(sd["inst_net_yi"], 2),
             "vip_smart_net_yi": vf["smart_net_yi"], "vip_dt_net_yi": vf["dt_net_yi"],
             "chip_tag": ctag["key"], "chip_tag_label": ctag["label"],
-            "short5": rrg_short5.get(sec), "swing20": rrg_swing20.get(sec), "leaders": cands[:8],
+            "short5": rrg_short5.get(sec), "swing20": rrg_swing20.get(sec), "leaders": leaders,
         })
+
+    subthemes_payload, subthemes_meta = compute_subthemes_payload(
+        rrg_dates, bench_idx_arr, subtheme_daily_rets, subtheme_tv_by_day,
+        latest_subtheme_stats, latest_tot_tv, stock_vip_tags, fund_map,
+    )
 
     stock_lookup = {
         code: [nm, pct, sector_id_map[sec], is_lu]
@@ -2118,7 +3054,7 @@ def build_pulse(
         if sec in sector_id_map
     }
 
-    # ── 板塊復盤 3 頁籤清單（附 VIP 標籤）──
+    # ── 板塊復盤 3 頁籤清單（附 VIP 標籤 + 第 4 站基本面微標籤）──
     def _attach_vip(item: dict[str, Any]) -> dict[str, Any]:
         vi = stock_vip_tags.get(item["code"]) or {}
         item["vip_tag"] = vi.get("vip_tag", "")
@@ -2130,15 +3066,15 @@ def build_pulse(
     multi_streak = [_attach_vip(dict(x)) for x in latest_streak_raw if x["streak"] >= 2]
     if multi_streak:
         multi_streak.sort(key=lambda x: (-x["streak"], -x["turnover_yi"]))
-        streak_leaders_out = multi_streak[:25]
+        streak_leaders_out = attach_fundamental_tags(multi_streak[:25], fund_map)
     else:
         tmp_lu = [_attach_vip(dict(x)) for x in latest_streak_raw]
         tmp_lu.sort(key=lambda x: (-x["turnover_yi"], -x["pct"]))
-        streak_leaders_out = tmp_lu[:10]
+        streak_leaders_out = attach_fundamental_tags(tmp_lu[:10], fund_map)
 
     first_boards = [_attach_vip(dict(x)) for x in latest_first_board_raw]
     first_boards.sort(key=lambda x: (-x["turnover_yi"], -x["pct"]))
-    first_board_top15 = first_boards[:15]
+    first_board_top15 = attach_fundamental_tags(first_boards[:15], fund_map)
 
     broken_boards = []
     for raw_b in latest_broken_raw:
@@ -2153,7 +3089,7 @@ def build_pulse(
             b["absorb_tag"], b["absorb_label"] = "neutral", "觀察分歧"
         broken_boards.append(b)
     broken_boards.sort(key=lambda x: (-x["turnover_yi"], -x["pct"]))
-    broken_board_top15 = broken_boards[:15]
+    broken_board_top15 = attach_fundamental_tags(broken_boards[:15], fund_map)
 
     # ── 跳空開高歷史統計 ──
     real_ohlc_rows = [r for r in idx_rows if r.get("o") and r.get("c") and r["o"] > 0 and r["c"] > 0]
@@ -2165,7 +3101,7 @@ def build_pulse(
             "合成指數（尚無足夠官方 OHLC）",
         )
 
-    # ── 2026–2027 事件日曆 ──
+    # ── 2026–2027 事件日曆（v2.0 官方修正 18 處）──
     events_calendar = build_event_calendar((2026, 2027))
     latest_dt = dates[-1]
     upcoming_14d, near_3td_alerts = [], []
@@ -2202,7 +3138,9 @@ def build_pulse(
 
     alerts: list[dict[str, str]] = []
     if bear_ov:
-        alerts.append({"level": "warning", "title": "空頭大環境反彈（降階操作）", "detail": f"目前 20MA 寬度 {latest['pct_ma20']:.1f}%、雙指數與實驗室狀態偏空，短線雖熱但屬反彈性質。"})
+        alerts.append({"level": "warning", "title": "空頭大環境反彈（降階操作）", "detail": f"目前 20MA 寬度 {latest['pct_ma20']:.1f}% 或雙指數破月線（實驗室狀態：{scorecard.get('current_regime_zh') or '—'}），短線雖熱但屬反彈性質。"})
+    if high_board_nuke["alert"]:
+        alerts.append({"level": "danger", "title": "高標股核按鈕預警", "detail": f"昨日 ≥3 連板高標今日 {high_board_nuke['today_nuke_cnt']} 檔大跌/跌停核按鈕：{', '.join(high_board_nuke['today_nuke_codes'])}，嚴控高位接力！"})
     if latest["div_alert"]:
         alerts.append({"level": "danger", "title": "拉積盤／指數失真背離", "detail": "；".join(latest["div_reasons"])})
     if vip_data["dt_dump_alert"]:
@@ -2233,10 +3171,12 @@ def build_pulse(
         advice_parts.append("退潮修正：縮減出手頻率與部位，等待跌停潮／悶殺收斂與新主線浮現")
     else:
         advice_parts.append("情緒冰點：管住手多看少做，僅關注逆勢抗跌與法人低接核心族群")
+    if high_board_nuke["alert"]:
+        advice_parts.append("高標核按鈕頻發，避免高位連板接力")
     if latest["div_alert"]:
         advice_parts.append("出現拉積盤背離，勿被加權漲幅迷惑")
     if vip_data["dt_dump_alert"]:
-        advice_parts.append("明日 09:00–09:30 避開隔日沖重押股開高急追")
+        advice_parts.append("明日 09:00–09:30 避開純隔日沖重押股開高急追")
     action_advice = "；".join(advice_parts) + "。"
 
     # ── 組裝精簡近期序列與長週期序列 ──
@@ -2264,18 +3204,24 @@ def build_pulse(
     ]
 
     mac_dates_all = sorted((macro_archive.get("days") or {}).keys())
-    mac_fields_out = [
-        "taiex", "otc", "txForeignOiNet", "txTrustOiNet", "top10SpecNearNet",
-        "txoForeignCallValYi", "txoForeignPutValYi", "mtxRetailRatio", "tmfRetailRatio",
-        "pcOiRatio", "marginBalYi", "marginChgYi", "usdTwd",
-    ]
-    macro_series = [
-        {"d": dt, **{fk: safe_round(safe_float(macro_archive["days"][dt].get(fk)), 3 if fk == "usdTwd" else 2) for fk in mac_fields_out}}
-        for dt in mac_dates_all[-120:]
-    ]
+    mac_fields_out = (
+        "txForeignOiNet", "top10SpecNearNet",
+        "txoForeignCallValYi", "txoForeignPutValYi",
+        "mtxRetailRatio", "tmfRetailRatio",
+        "marginBalYi", "twseMaintRatio", "otcMaintRatio",
+    )
+    macro_series = []
+    for dt in mac_dates_all[-120:]:
+        d_raw = macro_archive["days"][dt]
+        m_row: dict[str, Any] = {"d": dt}
+        for fk in mac_fields_out:
+            v = safe_round(safe_float(d_raw.get(fk)), 2)
+            if v is not None:
+                m_row[fk] = v
+        macro_series.append(m_row)
 
     long_cols = [
-        "d", "taiex", "otc", "temp", "temp_ema3", "stage", "lu", "ld", "broken", "lock_rate",
+        "d", "taiex", "otc", "temp", "temp_ema3", "stage", "bear_override", "lu", "ld", "broken", "lock_rate",
         "prev_lu_open_prem", "prev_lu_close_ret", "prev_lu_win_rate", "prev_lu_stifle_rate",
         "max_streak", "max_streak_raw", "pct_ma20", "pct_ma5", "twse_ma20", "otc_ma20", "adl_all",
         "nh60", "nl60", "turnover_yi", "vol_ratio_20d", "dt_ratio", "div_alert",
@@ -2283,7 +3229,7 @@ def build_pulse(
     ]
     long_rows = [
         [
-            r["d"], r["taiex"], r["otc"], r["temp"], r["temp_ema3"], r["stage"], r["lu"], r["ld"], r["broken"], r["lock_rate"],
+            r["d"], r["taiex"], r["otc"], r["temp"], r["temp_ema3"], r["stage"], 1 if r["bear_override"] else 0, r["lu"], r["ld"], r["broken"], r["lock_rate"],
             r["prev_lu_open_prem"], r["prev_lu_close_ret"], r["prev_lu_win_rate"], r["prev_lu_stifle_rate"],
             r["max_streak"], r["max_streak_raw"], r["pct_ma20"], r["pct_ma5"], r["twse_ma20"], r["otc_ma20"], r["adl_all"],
             r["nh60"], r["nl60"], r["turnover_yi"], r["vol_ratio_20d"], r["dt_ratio"], 1 if r["div_alert"] else 0,
@@ -2301,6 +3247,16 @@ def build_pulse(
     span_years = scorecard.get("span_years") or round(n_days / 245.0, 1)
     generated_at = datetime.now(TZ_TW).isoformat(timespec="seconds")
 
+    # 融資維持率摘要
+    maint_twse_cov = macro_cov["fields"].get("twseMaintRatio") or {}
+    maint_otc_cov = macro_cov["fields"].get("otcMaintRatio") or {}
+    latest_all_maint = None
+    for dt in reversed(mac_dates_all):
+        v = safe_float(macro_archive["days"][dt].get("allMaintRatio"))
+        if v is not None:
+            latest_all_maint = safe_round(v, 2)
+            break
+
     pulse_summary: dict[str, Any] = {
         "version": VERSION, "schema_version": SCHEMA_VERSION, "generated_at": generated_at,
         "trade_date": latest_dt, "span_years": span_years, "history_days": n_days, "history_range": [dates[0], dates[-1]],
@@ -2315,11 +3271,13 @@ def build_pulse(
         },
         "latest": {
             "d": latest_dt, "taiex": latest["taiex"], "taiex_pct": latest["taiex_pct"], "taiex_ma20": latest["taiex_ma20"],
+            "taiex_vs_ma20_pct": latest["taiex_vs_ma20_pct"],
             "otc": latest["otc"], "otc_pct": latest["otc_pct"], "otc_idx_ma20": latest["otc_idx_ma20"],
             "twse_turnover_yi": latest["twse_turnover_yi"], "lu": latest["lu"], "ld": latest["ld"], "broken": latest["broken"],
             "one_word": latest["one_word"], "one_word_ratio": latest["one_word_ratio"], "lock_rate": latest["lock_rate"],
             "max_streak": latest["max_streak"], "max_streak_raw": latest["max_streak_raw"], "max_streak_fallback": latest["max_streak_fallback"],
             "promo_1to2_hit": latest["promo_1to2_hit"], "promo_1to2_base": latest["promo_1to2_base"], "promo_1to2_rate": latest["promo_1to2_rate"],
+            "promo_2to3_rate": latest["promo_2to3_rate"], "promo_3plus_rate": latest["promo_3plus_rate"],
             "prev_lu_n": latest["prev_lu_n"], "prev_lu_open_prem": latest["prev_lu_open_prem"],
             "prev_lu_close_ret": latest["prev_lu_close_ret"], "prev_lu_win_rate": latest["prev_lu_win_rate"],
             "prev_lu_stifle_rate": latest["prev_lu_stifle_rate"],
@@ -2336,28 +3294,39 @@ def build_pulse(
         "streak_leaders": streak_leaders_out,
         "first_board_top15": first_board_top15,
         "broken_board_top15": broken_board_top15,
+        "microstructure": microstructure,
         "stage_calibration": stage_calibration,
+        "stage_calibration_bear_split": stage_calibration_bear_split,
         "historical_twins": historical_twins,
         "recent_series": recent_series,
         "vip": vip_data,
         "mainline": mainline,
         "rrg_improving_top3": rrg_improving_top3,
         "sectors": sectors_payload,
+        "subthemes_meta": subthemes_meta,
+        "subthemes": subthemes_payload,
         "stock_lookup": stock_lookup,
         "macro": {
-            "coverage": macro_cov, "series": macro_series, "us_market": macro_raw.get("us_market") or None,
+            "coverage": macro_cov,
+            "series": macro_series,
+            "us_market": macro_raw.get("us_market") or None,
+            "us_cond_matrix": us_cond_matrix,
             "open_gap_stats": open_gap_stats,
-            "long_inst_margin_tail": [
-                {"d": r["d"], "inst_tot_yi": r["inst_tot_yi"], "inst_f_yi": r["inst_f_yi"], "inst_t_yi": r["inst_t_yi"], "margin_lots_chg": r["margin_lots_chg"]}
-                for r in daily_records[-120:]
-            ],
+            "sbl_summary": sbl_summary,
+            "maint_ratio_note": "精準口徑：官方個股融資張數×1000×收盤價÷官方融資餘額金額（2026/11/24 起法定整戶追繳門檻已自 130% 調降至 120%）",
         },
         "events_upcoming": upcoming_14d,
         "events_calendar": events_calendar,
         "data_quality": {
             "index_source": index_source, "index_status": index_source_status, "index_official_days": len(official_index_days),
             "corp_actions_events": ca_total_events, "vip_days": vip_data["days_count"], "macro_days": macro_cov["total_days"],
-            "sectors_count": len(sectors_payload), "screener_trade_date": stocks_obj.get("trade_date"),
+            "sectors_count": len(sectors_payload), "subthemes_count": len(subthemes_payload),
+            "screener_trade_date": stocks_obj.get("trade_date"),
+            "fund_api_stocks": fund_meta["stocks"], "fund_api_trade_date": fund_meta["trade_date"],
+            "us_history_days": us_cond_matrix.get("us_days", 0),
+            "sbl_days": sbl_summary.get("valid_days", 0),
+            "maint_ratio_days": maint_twse_cov.get("valid_days", 0),
+            "tmf_launch_date": "2024-07-29",
         },
     }
 
@@ -2372,6 +3341,7 @@ def build_pulse(
         "sentiment": {
             "lu": latest["lu"], "ld": latest["ld"], "broken": latest["broken"], "lock_rate": latest["lock_rate"],
             "max_streak": latest["max_streak"], "promo_1to2_rate": latest["promo_1to2_rate"],
+            "promo_2to3_rate": latest["promo_2to3_rate"], "promo_3plus_rate": latest["promo_3plus_rate"],
             "prev_lu_open_prem": latest["prev_lu_open_prem"], "prev_lu_close_ret": latest["prev_lu_close_ret"],
             "prev_lu_win_rate": latest["prev_lu_win_rate"], "prev_lu_stifle_rate": latest["prev_lu_stifle_rate"],
         },
@@ -2384,15 +3354,45 @@ def build_pulse(
             "dt_overnight_yi": vip_lt.get("dt_overnight_yi"),
             "dt_pure_overnight_yi": vip_lt.get("dt_pure_overnight_yi"),
             "dt_lu_overnight_yi": vip_lt.get("dt_lu_overnight_yi"),
+            "dt_pure_lu_overnight_yi": vip_lt.get("dt_pure_lu_overnight_yi"),
             "latest": vip_lt,
             "dump_watchlist_top5": [
-                {"code": x["code"], "name": x["name"], "dt_net_yi": x["dt_net_yi"], "dt_pure_net_yi": x["dt_pure_net_yi"], "risk_tag": x["risk_tag"]}
+                {
+                    "code": x["code"], "name": x["name"], "dt_net_yi": x["dt_net_yi"],
+                    "dt_pure_net_yi": x["dt_pure_net_yi"], "dt_pure_cnt": x["dt_pure_cnt"],
+                    "dt_pure_share_pct": x["dt_pure_share_pct"], "risk_tag": x["risk_tag"],
+                }
                 for x in (vip_data.get("dump_watchlist") or [])[:5]
             ],
         },
         "mainline": mainline,
         "top3_focus_sectors": top3_focus,
+        "top3_subthemes": subthemes_meta["top3_focus"],
         "rrg_improving_top3": rrg_improving_top3,
+        "margin_maint_ratio": {
+            "twse": maint_twse_cov.get("latest"),
+            "otc": maint_otc_cov.get("latest"),
+            "all": latest_all_maint,
+            "valid_days": maint_twse_cov.get("valid_days", 0),
+            "pctile": maint_twse_cov.get("pctile"),
+        },
+        "high_board_nuke": {
+            "today_base": high_board_nuke["today_base"],
+            "today_nuke_cnt": high_board_nuke["today_nuke_cnt"],
+            "today_cont_cnt": high_board_nuke["today_cont_cnt"],
+            "alert": high_board_nuke["alert"],
+            "avg20_nuke_rate": high_board_nuke["avg20_nuke_rate"],
+            "avg20_survival_rate": high_board_nuke["avg20_survival_rate"],
+        },
+        "us_overnight_hint": us_cond_matrix.get("overnight_hint"),
+        "sbl_streak": {
+            "valid_days": sbl_summary["valid_days"],
+            "latest_balance_lots": sbl_summary["latest_balance_lots"],
+            "latest_chg_lots": sbl_summary["latest_chg_lots"],
+            "streak_dir": sbl_summary["streak_dir"],
+            "streak_days": sbl_summary["streak_days"],
+            "pctile_ready": sbl_summary["pctile_ready"],
+        },
         "historical_twins_summary": historical_twins.get("summary"),
         "alerts": alerts,
         "upcoming_high_events": [e for e in upcoming_14d if e["severity"] == "high"][:5],
@@ -2404,15 +3404,17 @@ def build_pulse(
     api_bytes = atomic_write_json(out_dir / "api" / "market_pulse_api.json", market_pulse_api)
     summary_bytes = atomic_write_json(out_dir / "pulse_summary.json", pulse_summary)
 
-    # 若首頁 JSON 超過 390 KB 預算，自動依序瘦身次要欄位
+    # 若首頁 JSON 超過 400 KB 預算，自動依序瘦身次要欄位
     if summary_bytes >= MAX_SUMMARY_BYTES:
         pulse_summary["sectors"] = [{**sp, "leaders": sp["leaders"][:6]} for sp in pulse_summary["sectors"]]
-        summary_bytes = atomic_write_json(out_dir / "pulse_summary.json", pulse_summary)
-    if summary_bytes >= MAX_SUMMARY_BYTES:
-        pulse_summary["macro"]["long_inst_margin_tail"] = pulse_summary["macro"]["long_inst_margin_tail"][-60:]
+        pulse_summary["subthemes"] = [{**st, "leaders": st["leaders"][:4]} for st in pulse_summary["subthemes"]]
         summary_bytes = atomic_write_json(out_dir / "pulse_summary.json", pulse_summary)
     if summary_bytes >= MAX_SUMMARY_BYTES:
         pulse_summary["stock_lookup"] = {k: [v[1], v[2], v[3]] for k, v in pulse_summary["stock_lookup"].items()}
+        summary_bytes = atomic_write_json(out_dir / "pulse_summary.json", pulse_summary)
+    if summary_bytes >= MAX_SUMMARY_BYTES:
+        pulse_summary["macro"]["series"] = pulse_summary["macro"]["series"][-90:]
+        pulse_summary["recent_series"] = pulse_summary["recent_series"][-90:]
         summary_bytes = atomic_write_json(out_dir / "pulse_summary.json", pulse_summary)
 
     print(
@@ -2427,14 +3429,24 @@ def build_pulse(
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Build tw-macro-pulse v1.1 static data JSON files")
+    parser = argparse.ArgumentParser(description="Build tw-macro-pulse v2.0 static data JSON files")
     parser.add_argument("--lab-dir", type=Path, default=None, help="Path to tw-backtest-lab checkout")
     parser.add_argument("--screener-dir", type=Path, default=None, help="Path to tw-stock-screener checkout")
+    parser.add_argument("--fund-dir", type=Path, default=None, help="Path to tw-fundamental-lab checkout")
+    parser.add_argument("--us-file", type=Path, default=None, help="Path to us_history.json.gz (default: <out-dir>/us_history.json.gz)")
     parser.add_argument("--index-file", type=Path, default=Path("data/index_history.json"), help="Official index history JSON")
     parser.add_argument("--out-dir", type=Path, default=Path("data"), help="Output data directory")
     args = parser.parse_args()
-    build_pulse(lab_dir=args.lab_dir, screener_dir=args.screener_dir, index_file=args.index_file, out_dir=args.out_dir)
+    build_pulse(
+        lab_dir=args.lab_dir,
+        screener_dir=args.screener_dir,
+        index_file=args.index_file,
+        out_dir=args.out_dir,
+        fund_dir=args.fund_dir,
+        us_file=args.us_file,
+    )
 
 
 if __name__ == "__main__":
     main()
+

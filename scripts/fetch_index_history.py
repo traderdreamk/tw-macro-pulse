@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-tw-macro-pulse v1.0 — 官方免費大盤指數歷史回補腳本（2019–至今）
+tw-macro-pulse v2.0 — 官方免費大盤指數歷史回補腳本（2019–至今）
 
 資料來源（100% 免費官方公開端點，零 API Key）：
   1. TWSE FMTQIK        : 加權指數收盤、漲跌點數、集中市場成交金額（億元）
@@ -8,10 +8,9 @@ tw-macro-pulse v1.0 — 官方免費大盤指數歷史回補腳本（2019–至�
   3. TPEx indexInfo/inx : 櫃買指數（OTC）月查詢日線 OHLC 與漲跌點數
 
 特性：
-  - 增量快取（--incremental）：已具備 >=10 筆完整 TAIEX OHLC + OTC 收盤之歷史月份自動略過，
+  - 增量快取（--incremental）：非春節月須 >=18 筆、1–2 月須 >=11 筆完整 TAIEX OHLC + OTC 收盤才略過，
     永遠重抓當月與前一個月。
-  - 時間預算（--max-minutes）與連續失敗熔斷（>=8 次連續失敗自動安全存檔退出 0，
-    絕不阻斷離線或網路異常環境下的主流程）。
+  - 時間預算（--max-minutes）與連續失敗熔斷（>=8 次連續失敗自動安全存檔退出 0並輸出明確 stale_warning 告警）。
   - 原子寫入並嚴格禁絕 NaN / Infinity。
 """
 
@@ -29,12 +28,12 @@ from typing import Any
 
 import requests
 
-VERSION = "1.0"
-SCHEMA_VERSION = "1.0"
+VERSION = "2.0"
+SCHEMA_VERSION = "2.0"
 TZ_TW = timezone(timedelta(hours=8))
 DEFAULT_OUT = Path("data/index_history.json")
 HEADERS = {
-    "User-Agent": "Mozilla/5.0 (compatible; tw-macro-pulse/1.0; +https://traderdreamk.github.io)",
+    "User-Agent": "Mozilla/5.0 (compatible; tw-macro-pulse/2.0; +https://traderdreamk.github.io)",
     "Accept": "application/json, */*",
 }
 
@@ -215,7 +214,8 @@ def month_is_complete(days_map: dict[str, dict[str, Any]], yr: int, mo: int) -> 
             and row.get("otc_c") is not None
         ):
             complete += 1
-    return complete >= 10
+    min_required = 11 if mo in (1, 2) else 18
+    return complete >= min_required
 
 
 def fetch_json_polite(
@@ -352,12 +352,22 @@ def fetch_index_history(
             return "partial"
         return "ok"
 
-    source_status = {
+    stale_warning = ""
+    if stats["fetched_months"] > 0 and stats["fmtqik_ok"] == 0 and stats["ohlc_ok"] == 0 and stats["tpex_ok"] == 0:
+        stale_warning = "所有官方指數端點本次抓取皆失敗，沿用既有快取資料"
+        print(f"[ALERT] {stale_warning}")
+    elif circuit_tripped:
+        stale_warning = "官方指數抓取觸發連續失敗熔斷，部分月份尚未補齊"
+        print(f"[ALERT] {stale_warning}")
+
+    source_status: dict[str, Any] = {
         "twse_fmtqik": _status_label(stats["fmtqik_ok"]),
         "twse_ohlc": _status_label(stats["ohlc_ok"]),
         "tpex_inx": _status_label(stats["tpex_ok"]),
         "stats": f"fetched={stats['fetched_months']},skipped={stats['skipped_months']},fmt={stats['fmtqik_ok']},ohlc={stats['ohlc_ok']},tpex={stats['tpex_ok']}",
     }
+    if stale_warning:
+        source_status["stale_warning"] = stale_warning
     payload = build_payload(days_map, source_status)
     atomic_write_json(out_path, payload)
     print(

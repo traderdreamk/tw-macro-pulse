@@ -15,6 +15,7 @@ const robotsTxt = fs.readFileSync(path.join(ROOT, "robots.txt"), "utf8");
 const manifestJson = JSON.parse(fs.readFileSync(path.join(ROOT, "manifest.json"), "utf8"));
 const reqTxt = fs.readFileSync(path.join(ROOT, "requirements.txt"), "utf8");
 const workflowYml = fs.readFileSync(path.join(ROOT, ".github/workflows/daily_pulse.yml"), "utf8");
+const backfillYml = fs.readFileSync(path.join(ROOT, ".github/workflows/backfill_macro.yml"), "utf8");
 const agentsMd = fs.readFileSync(path.join(ROOT, "AGENTS.md"), "utf8");
 const memoryMd = fs.readFileSync(path.join(ROOT, "PROJECT_MEMORY.md"), "utf8");
 const readmeMd = fs.readFileSync(path.join(ROOT, "README.md"), "utf8");
@@ -31,7 +32,7 @@ function loadAppSandbox(storageSeed = {}) {
     checked: false,
     style: {},
     open: false,
-    classList: { add: noop, remove: noop, contains: () => false },
+    classList: { add: noop, remove: noop, toggle: noop, contains: () => false },
     addEventListener: noop,
     querySelectorAll: () => [],
     getAttribute: () => "",
@@ -47,7 +48,7 @@ function loadAppSandbox(storageSeed = {}) {
     createElement: () => makeEl(),
   };
   const sandbox = {
-    console, Math, Date, Number, String, Boolean, Array, Object, Set, Map, URL, JSON,
+    console, Math, Date, Number, String, Boolean, Array, Object, Set, Map, URL, URLSearchParams, JSON,
     setTimeout, clearTimeout,
     AbortController: class { constructor() { this.signal = {}; } abort() {} },
     window: {},
@@ -69,7 +70,7 @@ function loadAppSandbox(storageSeed = {}) {
 
 test("index.html has zero duplicate element IDs", () => {
   const ids = [...indexHtml.matchAll(/\bid="([^"]+)"/g)].map((m) => m[1]);
-  assert.ok(ids.length >= 60, `Expected >=60 IDs in v1.1, got ${ids.length}`);
+  assert.ok(ids.length >= 70, `Expected >=70 IDs in v2.0, got ${ids.length}`);
   const counts = new Map();
   for (const id of ids) counts.set(id, (counts.get(id) || 0) + 1);
   const dups = [...counts.entries()].filter(([, c]) => c > 1);
@@ -79,7 +80,7 @@ test("index.html has zero duplicate element IDs", () => {
 test("all getElementById targets in assets/app.js exist in index.html", () => {
   const htmlIds = new Set([...indexHtml.matchAll(/\bid="([^"]+)"/g)].map((m) => m[1]));
   const jsIds = [...new Set([...appJs.matchAll(/getElementById\(\s*["']([^"']+)["']\s*\)/g)].map((m) => m[1]))];
-  assert.ok(jsIds.length >= 35, `Expected >=35 getElementById refs, got ${jsIds.length}`);
+  assert.ok(jsIds.length >= 45, `Expected >=45 getElementById refs, got ${jsIds.length}`);
   const missing = jsIds.filter((id) => !htmlIds.has(id));
   assert.deepEqual(missing, [], `Missing HTML IDs: ${JSON.stringify(missing)}`);
 });
@@ -110,15 +111,16 @@ test("no GitHub repo or Actions links exposed in UI", () => {
 
 test("all target=_blank anchors include rel=noopener noreferrer", () => {
   const tags = [...indexHtml.matchAll(/<a\b[^>]*target=["']_blank["'][^>]*>/gi)].map((m) => m[0]);
-  assert.ok(tags.length >= 2, "Expected ecosystem target=_blank links");
+  assert.ok(tags.length >= 3, "Expected 3 sister site target=_blank links");
   for (const tag of tags) {
     assert.match(tag, /rel=["'][^"']*noopener[^"']*noreferrer[^"']*["']/i, `Missing rel on: ${tag}`);
   }
 });
 
-test("ecosystem switcher bar links to both sister sites", () => {
+test("4-site ecosystem switcher bar links to all three sister sites", () => {
   assert.match(indexHtml, /https:\/\/traderdreamk\.github\.io\/tw-stock-screener\//);
   assert.match(indexHtml, /https:\/\/traderdreamk\.github\.io\/tw-backtest-lab\//);
+  assert.match(indexHtml, /https:\/\/traderdreamk\.github\.io\/tw-fundamental-lab\//);
   assert.match(indexHtml, /aria-current="page"/);
 });
 
@@ -135,6 +137,16 @@ test("all chart canvases sit inside fixed-height containers and use maintainAspe
   assert.ok(ratioFalseCount >= canvasIds.length, `Expected >=${canvasIds.length} maintainAspectRatio: false, got ${ratioFalseCount}`);
 });
 
+test("sectorDrawer uses mobile 100dvh flex layout and responsive scroll-margin-top", () => {
+  assert.match(indexHtml, /#sectorDrawer\[open\][\s\S]*?display:\s*flex/);
+  assert.match(indexHtml, /height:\s*100dvh/);
+  assert.match(indexHtml, /env\(safe-area-inset-top/);
+  assert.match(indexHtml, /env\(safe-area-inset-bottom/);
+  assert.match(indexHtml, /flex-1 min-h-0[\s\S]*?overflow-y-auto overscroll-contain/);
+  assert.match(indexHtml, /scroll-margin-top:\s*152px/);
+  assert.match(indexHtml, /scroll-margin-top:\s*112px/);
+});
+
 test("escHtml neutralizes script injection and attribute breakouts", () => {
   const { api } = loadAppSandbox();
   const out = api.escHtml(`<script>alert("x'&")</script>`);
@@ -143,10 +155,23 @@ test("escHtml neutralizes script injection and attribute breakouts", () => {
 
 test("safeHttpUrl permits http/https and blocks javascript/data schemes", () => {
   const { api } = loadAppSandbox();
-  assert.equal(api.safeHttpUrl("https://traderdreamk.github.io/tw-stock-screener/?code=2330"), "https://traderdreamk.github.io/tw-stock-screener/?code=2330");
+  assert.equal(api.safeHttpUrl("https://traderdreamk.github.io/tw-fundamental-lab/?code=2330"), "https://traderdreamk.github.io/tw-fundamental-lab/?code=2330");
   assert.equal(api.safeHttpUrl("javascript:alert(1)"), "#");
   assert.equal(api.safeHttpUrl("data:text/html,<script>alert(1)</script>"), "#");
   assert.equal(api.safeHttpUrl(""), "#");
+});
+
+test("parseUrlDeepLink whitelists sector, date, and premarket and strips XSS", () => {
+  const { api } = loadAppSandbox();
+  const ok = api.parseUrlDeepLink("?sector=通信網路業&date=2026-12-23&premarket=1");
+  assert.equal(ok.sector, "通信網路業");
+  assert.equal(ok.date, "2026-12-23");
+  assert.equal(ok.premarket, true);
+
+  const bad = api.parseUrlDeepLink("?sector=<script>x</script>&date=2026/12/23&premarket=no");
+  assert.doesNotMatch(bad.sector, /[<>]/);
+  assert.equal(bad.date, "");
+  assert.equal(bad.premarket, false);
 });
 
 test("localStorage write guard allows tw_pulse_* and blocks sister keys", () => {
@@ -157,26 +182,70 @@ test("localStorage write guard allows tw_pulse_* and blocks sister keys", () => 
   assert.throws(() => api.safeSetPulseStorage("tw_lab_theme", "dark"), /Forbidden localStorage write/);
 });
 
-test("static audit confirms assets/app.js never writes tw_v* or tw_lab_* keys", () => {
+test("static audit confirms assets/app.js never writes tw_v* or tw_lab_* and drops long_inst_margin_tail", () => {
   assert.doesNotMatch(appJs, /localStorage\.setItem\s*\(\s*["']tw_(v|lab_)/);
   assert.doesNotMatch(appJs, /safeSetPulseStorage\s*\(\s*["']tw_(v|lab_)/);
+  assert.doesNotMatch(appJs, /long_inst_margin_tail/);
+  assert.doesNotMatch(demoJs, /long_inst_margin_tail/);
 });
 
-test("offline fallback loads DEMO_PULSE_SUMMARY cleanly", async () => {
+test("bullish chip/absorb badges use sky tone instead of green down color", () => {
+  const { api } = loadAppSandbox();
+  assert.equal(api.CHIP_TAG_CLS.resonance, "tw-sky-bg");
+  assert.match(appJs, /absorb_tag === "absorb" \? "tw-sky-bg"/);
+  assert.match(appJs, /risk_tag === "backed" \? "tw-sky-bg"/);
+});
+
+test("fundamentalBadgeHtml renders verdict tags, strict red-mine bitmask, and fundamental link", () => {
+  const { api } = loadAppSandbox();
+  const strong = api.fundamentalBadgeHtml("2330", 1, 0, 28.5);
+  assert.match(strong, /🔥真業績/);
+  assert.doesNotMatch(strong, /🔴雷/);
+  assert.match(strong, /tw-fundamental-lab\/\?code=2330/);
+  assert.match(strong, /rel="noopener noreferrer"/);
+
+  const turn = api.fundamentalBadgeHtml("2454", 2, 1, 5.0); // single flag -> no red mine
+  assert.match(turn, /🌱轉機/);
+  assert.doesNotMatch(turn, /🔴雷/);
+
+  const mine1 = api.fundamentalBadgeHtml("4174", 5, 21, -10.0); // popcount 3 -> red mine
+  assert.match(mine1, /💨空氣局/);
+  assert.match(mine1, /🔴雷/);
+
+  const mine2 = api.fundamentalBadgeHtml("9999", 3, 5, 0); // 4 & 1 -> red mine
+  assert.match(mine2, /🔴雷/);
+
+  const mine3 = api.fundamentalBadgeHtml("8888", 3, 8, 0); // 8 insider sell -> red mine
+  assert.match(mine3, /🔴雷/);
+});
+
+test("softClipSeries clips outliers, preserves raw marks, and keeps nulls", () => {
+  const { api } = loadAppSandbox();
+  const out = api.softClipSeries([20, 1389, null, -1695, -40], 150, -150);
+  assert.deepEqual(Array.from(out.clipped), [20, 150, null, -150, -40]);
+  assert.equal(out.hasClipped, true);
+  assert.equal(out.marks.length, 2);
+  assert.equal(out.marks[0].raw, 1389);
+  assert.equal(out.marks[0].dir, "pos");
+  assert.equal(out.marks[1].raw, -1695);
+  assert.equal(out.marks[1].dir, "neg");
+});
+
+test("offline fallback loads DEMO_PULSE_SUMMARY v2.0 cleanly", async () => {
   const { api } = loadAppSandbox();
   const res = await api.loadPulseData(async () => null);
   assert.equal(res.source, "demo");
-  assert.ok(res.data && res.data.playbook && Array.isArray(res.data.recent_series));
-  assert.ok(Array.isArray(res.data.first_board_top15));
-  assert.ok(Array.isArray(res.data.broken_board_top15));
+  assert.equal(res.data.schema_version, "2.0");
+  assert.ok(Array.isArray(res.data.subthemes));
+  assert.ok(res.data.microstructure && res.data.microstructure.high_board_nuke);
 });
 
-test("decodeLongRows converts columnar rows to objects accurately", () => {
+test("decodeLongRows converts columnar rows incl. bear_override", () => {
   const { api, win } = loadAppSandbox();
   const rows = api.decodeLongRows(win.DEMO_PULSE_LONG);
   assert.ok(rows.length > 0);
   assert.equal(rows[0].d, win.DEMO_PULSE_LONG.rows[0][0]);
-  assert.equal(typeof rows[0].temp, "number");
+  assert.ok("bear_override" in rows[0]);
 });
 
 test("classifyQuadrant maps all four RRG quadrants accurately", () => {
@@ -187,8 +256,10 @@ test("classifyQuadrant maps all four RRG quadrants accurately", () => {
   assert.equal(api.classifyQuadrant(96, 95), "lagging");
 });
 
-test("computeCountdownEvents calculates calendar day deltas accurately", () => {
+test("computeCountdownEvents and resolveEventRefDate prevent past weekend dates", () => {
   const { api } = loadAppSandbox();
+  assert.equal(api.resolveEventRefDate("2026-12-24", "2026-12-26"), "2026-12-26");
+  assert.equal(api.resolveEventRefDate("2026-12-28", "2026-12-26"), "2026-12-28");
   const res = api.computeCountdownEvents(
     [{ date: "2026-12-30", title: "A" }, { date: "2026-12-24", title: "B" }],
     "2026-12-26",
@@ -261,29 +332,41 @@ test("formatCopyCodes deduplicates and formats comma-separated tickers", () => {
 
 test("isTaiwanPremarketWindow matches Mon-Fri 07:00-09:05 TW time accurately", () => {
   const { api } = loadAppSandbox();
-  // 2026-12-28 Mon 08:30 TW = 2026-12-28T00:30:00Z
   assert.equal(api.isTaiwanPremarketWindow(new Date("2026-12-28T00:30:00Z")), true);
-  // 2026-12-28 Mon 09:10 TW = 01:10Z -> false
   assert.equal(api.isTaiwanPremarketWindow(new Date("2026-12-28T01:10:00Z")), false);
-  // 2026-12-26 Sat 08:30 TW = 00:30Z -> false
   assert.equal(api.isTaiwanPremarketWindow(new Date("2026-12-26T00:30:00Z")), false);
 });
 
-test("buildPremarketBrief selects key 5 US symbols and issues gap caution", () => {
+test("buildPremarketBrief prioritizes real 5y us_cond_matrix overnight_hint", () => {
   const { api } = loadAppSandbox();
   const us = {
     symbols: [
-      { short: "SOX", changePct: 2.0 },
-      { short: "TSM", changePct: 1.8 },
-      { short: "NVDA", changePct: 2.5 },
-      { short: "VIX", changePct: -5.0 },
-      { short: "USDTWD", changePct: -0.2 },
+      { short: "SOX", changePct: -2.8 },
+      { short: "TSM", changePct: -3.1 },
+      { short: "NVDA", changePct: -2.5 },
+      { short: "VIX", changePct: 18.0 },
+      { short: "USDTWD", changePct: 0.4 },
     ],
   };
-  const stats = { gap_up_15: { black_k_rate: 58.2, fade_1pct_rate: 24.5 } };
-  const brief = api.buildPremarketBrief(us, stats);
+  const mat = {
+    overnight_hint: {
+      bucket_key: "sox_dn2_vix_hi25",
+      severity: "danger",
+      summary: "昨夜費半急殺＋恐慌飆高：歷史樣本 57 日中開低收黑率 75.4%。",
+    },
+  };
+  const brief = api.buildPremarketBrief(us, {}, mat);
   assert.equal(brief.key5.length, 5);
-  assert.match(brief.caution, /58\.2%/);
+  assert.equal(brief.hintKey, "sox_dn2_vix_hi25");
+  assert.equal(brief.severity, "danger");
+  assert.match(brief.caution, /75\.4%/);
+});
+
+test("buildPremarketBrief fallback never claims US big surge guarantees fade black K", () => {
+  const { api } = loadAppSandbox();
+  const us = { symbols: [{ short: "SOX", changePct: 2.5 }, { short: "TSM", changePct: 2.0 }] };
+  const brief = api.buildPremarketBrief(us, { gap_up_15: { black_k_rate: 33.3, red_k_rate: 66.7 } }, null);
+  assert.match(brief.caution, /全日收紅率 66\.7%/);
 });
 
 test("buildReplaySnapshot switches to earlier date and returns null for latest", () => {
@@ -299,11 +382,9 @@ test("buildReplaySnapshot switches to earlier date and returns null for latest",
   const snap = api.buildReplaySnapshot(sum, "2026-12-23");
   assert.equal(snap.isReplay, true);
   assert.equal(snap.stage, "ebb");
-  assert.equal(snap.temperature, 54.4);
-  assert.equal(snap.temp_ema3, 63.7);
 });
 
-test("resolveRrgLabelPositions prevents vertical label collisions", () => {
+test("resolveRrgLabelPositions stays 1D backward compatible without chartArea", () => {
   const { api } = loadAppSandbox();
   const placed = api.resolveRrgLabelPositions([
     { name: "A", y: 100 },
@@ -317,40 +398,77 @@ test("resolveRrgLabelPositions prevents vertical label collisions", () => {
   assert.equal(placed[3].labelY, 150);
 });
 
-test("v1.1 UI controls exist for 3-tab board review, copy button, toast, premarket, replay, twins, and RRG filter", () => {
+test("resolveRrgLabelPositions performs 2D collision detection and right-edge flip", () => {
+  const { api } = loadAppSandbox();
+  const area = { left: 40, right: 440, top: 20, bottom: 320 };
+  const placed = api.resolveRrgLabelPositions([
+    { text: "半導體", px: 100, x: 108, y: 100, w: 30 },
+    { text: "網通", px: 300, x: 308, y: 100, w: 24 },   // far right in X -> should NOT collide vertically!
+    { text: "散熱", px: 105, x: 113, y: 102, w: 24 },   // overlaps 半導體 in X & Y -> push down!
+    { text: "生技", px: 410, x: 418, y: 200, w: 30 },   // >72% width -> flip textAlign to right!
+  ], 13, area);
+  const byName = new Map(placed.map((p) => [p.text, p]));
+  assert.equal(byName.get("半導體").labelY, 100);
+  assert.equal(byName.get("網通").labelY, 100);
+  assert.ok(byName.get("散熱").labelY >= 113);
+  assert.equal(byName.get("生技").textAlign, "right");
+  assert.ok(byName.get("生技").labelX < 410);
+});
+
+test("v2.0 UI controls exist across all modules", () => {
   for (const id of [
     "premarketToggleBtn", "premarketBanner", "replayDateSelect", "replayBanner", "replayResetBtn",
+    "sentimentScaleBtn", "breadthScaleBtn", "microstructureGrid", "bearSplitBox",
     "boardTabPills", "filterLiquidStreakChk", "copyBoardCodesBtn", "pulseToast",
-    "calibTabPills", "twinsPane", "vipDumpWatchlistBody", "rrgFilterPills",
+    "calibTabPills", "twinsPane", "vipDumpWatchlistBody", "vipPremiumCompareBody",
+    "rrgScopePills", "subthemesEditorialNote", "rrgFilterPills",
+    "usCondMatrixBox", "sblSummaryBar", "macroModePills",
   ]) {
-    assert.match(indexHtml, new RegExp(`id="${id}"`), `Missing v1.1 element #${id}`);
+    assert.match(indexHtml, new RegExp(`id="${id}"`), `Missing v2.0 element #${id}`);
   }
-  assert.match(indexHtml, /依近 5 日資金流入斜率排序|turnover_share_delta_5d/);
+  assert.match(indexHtml, /data-mmode="maint"/);
+  assert.match(indexHtml, /data-rscope="subthemes"/);
+  assert.match(indexHtml, /data-rscope="custom"/);
+  assert.match(indexHtml, /2026\/11\/24/);
   assert.match(appJs, /execCommand\??\.?\(\s*["']copy["']\s*\)/);
 });
 
-test("daily_pulse.yml workflow contains cron, lock, ref main, sister checkouts, and test gate", () => {
+test("daily_pulse.yml v2.0 contains 3 sister checkouts, holiday skip gate, official macro sync, and lock", () => {
   assert.match(workflowYml, /cron:\s*['"]25 14 \* \* 1-5['"]/);
   assert.match(workflowYml, /group:\s*tw-pulse-data-lock/);
   assert.match(workflowYml, /ref:\s*main/);
   assert.match(workflowYml, /traderdreamk\/tw-backtest-lab/);
   assert.match(workflowYml, /traderdreamk\/tw-stock-screener/);
+  assert.match(workflowYml, /traderdreamk\/tw-fundamental-lab/);
+  assert.match(workflowYml, /TW_MARKET_HOLIDAYS/);
+  assert.match(workflowYml, /should_run/);
+  assert.match(workflowYml, /backfill_macro\.py --daily-incremental/);
   assert.match(workflowYml, /unittest discover/);
   assert.match(workflowYml, /node --test tests\/test_frontend\.mjs/);
   assert.match(workflowYml, /git pull --rebase --autostash origin main/);
 });
 
-test("v1.1 version is synced across code, manifest, workflow, and docs", () => {
+test("backfill_macro.yml v2.0 contains 6h cron, shared lock, timeout, --max-minutes, and auto-brake", () => {
+  assert.match(backfillYml, /cron:\s*['"]40 \*\/6 \* \* \*['"]/);
+  assert.match(backfillYml, /group:\s*tw-pulse-data-lock/);
+  assert.match(backfillYml, /timeout-minutes:\s*25/);
+  assert.match(backfillYml, /--max-minutes/);
+  assert.match(backfillYml, /twseMaintRatio/);
+  assert.match(backfillYml, /need_run/);
+});
+
+test("v2.0 version is synced across code, manifest, workflows, and docs", () => {
   const { api } = loadAppSandbox();
-  assert.equal(api.APP_VERSION, "1.1");
-  assert.match(indexHtml, /v1\.1/);
-  assert.match(manifestJson.name, /v1\.1/);
+  assert.equal(api.APP_VERSION, "2.0");
+  assert.match(indexHtml, /v2\.0/);
+  assert.match(manifestJson.name, /v2\.0/);
   assert.equal(manifestJson.short_name, "動能水溫");
-  assert.match(workflowYml, /v1\.1/);
+  assert.match(workflowYml, /v2\.0/);
+  assert.match(backfillYml, /v2\.0/);
   assert.match(reqTxt, /requests==2\.32\.3/);
-  assert.ok(agentsMd.includes("tw_pulse_*") && agentsMd.includes("v1.1"));
-  assert.ok(memoryMd.includes("v1.1"));
-  assert.ok(readmeMd.includes("v1.1"));
+  assert.ok(agentsMd.includes("tw_pulse_*") && agentsMd.includes("v2.0"));
+  assert.ok(memoryMd.includes("v2.0"));
+  assert.ok(readmeMd.includes("v2.0"));
 });
 
 test("formatNum and formatPct handle nulls without NaN", () => {

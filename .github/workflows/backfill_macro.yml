@@ -1,0 +1,162 @@
+name: 總經融資維持率歷史分批回補 (Macro Backfill v2.0)
+
+on:
+  schedule:
+    # 每 6 小時自動補齊 2023–2025 融資維持率，補滿後自動煞車跳過
+    - cron: '40 */6 * * *'
+  workflow_dispatch:
+    inputs:
+      run_finmind_4y:
+        description: '是否重補 FinMind 4 年期權與散戶歷史（僅限一次性／缺漏補洞）'
+        required: false
+        type: boolean
+        default: false
+      run_us_history:
+        description: '是否重補 Yahoo 6.3 年 7 標的歷史日線'
+        required: false
+        type: boolean
+        default: false
+      maint_max_days:
+        description: '本次融資維持率最多補幾天'
+        required: false
+        type: string
+        default: '200'
+      max_minutes:
+        description: '單次時間上限（分鐘）'
+        required: false
+        type: string
+        default: '12'
+
+concurrency:
+  group: tw-pulse-data-lock
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  backfill-macro:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: 取得本專案最新程式碼
+        uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: 淺抓姊妹站 tw-backtest-lab（唯讀）
+        uses: actions/checkout@v4
+        with:
+          repository: traderdreamk/tw-backtest-lab
+          ref: main
+          fetch-depth: 1
+          path: _ext/lab
+
+      - name: 淺抓姊妹站 tw-stock-screener（唯讀）
+        uses: actions/checkout@v4
+        with:
+          repository: traderdreamk/tw-stock-screener
+          ref: main
+          fetch-depth: 1
+          path: _ext/screener
+
+      - name: 淺抓姊妹站 tw-fundamental-lab（唯讀）
+        uses: actions/checkout@v4
+        with:
+          repository: traderdreamk/tw-fundamental-lab
+          ref: main
+          fetch-depth: 1
+          path: _ext/fund
+
+      - name: 設定 Python 環境
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: 自動煞車檢查（歷史維持率補滿即自動跳過）
+        id: brake
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "Manual dispatch: proceed."
+            echo "need_run=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          python - <<'PY'
+          import gzip, json, os
+          from pathlib import Path
+
+          arch_p = Path("data/macro_archive.json.gz")
+          days_map = {}
+          if arch_p.exists():
+              with gzip.open(arch_p, "rt", encoding="utf-8") as fp:
+                  days_map = (json.load(fp).get("days") or {})
+
+          lab_dates = set()
+          for p in sorted(Path("_ext/lab/data/history").glob("20*.json.gz")):
+              ym = p.name.replace(".json.gz", "")
+              if ym < "2023-01":
+                  continue
+              with gzip.open(p, "rt", encoding="utf-8") as fp:
+                  obj = json.load(fp)
+              for dt in (obj.get("days") or {}).keys():
+                  if dt >= "2023-01-01":
+                      lab_dates.add(dt)
+
+          missing = [dt for dt in lab_dates if (days_map.get(dt) or {}).get("twseMaintRatio") is None]
+          print(f"Missing twseMaintRatio dates since 2023-01-01: {len(missing)}")
+          need = "true" if missing else "false"
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fp:
+              fp.write(f"need_run={need}\n")
+          PY
+
+      - name: 安裝 Python 相依套件
+        if: steps.brake.outputs.need_run == 'true'
+        run: pip install -r requirements.txt
+
+      - name: 執行分批回補任務
+        if: steps.brake.outputs.need_run == 'true'
+        run: |
+          ARGS="--maint-ratio --lab-dir _ext/lab --max-days ${{ inputs.maint_max_days || '200' }} --max-minutes ${{ inputs.max_minutes || '12' }}"
+          if [ "${{ inputs.run_finmind_4y }}" = "true" ]; then
+            ARGS="$ARGS --finmind-4y"
+          fi
+          if [ "${{ inputs.run_us_history }}" = "true" ]; then
+            ARGS="$ARGS --us-history"
+          fi
+          python scripts/backfill_macro.py $ARGS
+
+      - name: 重算並更新首頁靜態報表
+        if: steps.brake.outputs.need_run == 'true'
+        run: python scripts/build_pulse.py --lab-dir _ext/lab --screener-dir _ext/screener --fund-dir _ext/fund
+
+      - name: 驗證輸出 JSON 體積上限與格式完整性
+        if: steps.brake.outputs.need_run == 'true'
+        run: |
+          python -c "
+          import json, os
+          s = os.path.getsize('data/pulse_summary.json')
+          a = os.path.getsize('data/api/market_pulse_api.json')
+          assert s < 400*1024, f'pulse_summary.json too large: {s}'
+          assert a < 50*1024, f'market_pulse_api.json too large: {a}'
+          json.load(open('data/pulse_summary.json', encoding='utf-8'), parse_constant=lambda x: (_ for _ in ()).throw(ValueError(x)))
+          json.load(open('data/api/market_pulse_api.json', encoding='utf-8'), parse_constant=lambda x: (_ for _ in ()).throw(ValueError(x)))
+          print(f'JSON checks OK: summary={s}B ({s/1024:.1f}KB), api={a}B ({a/1024:.1f}KB)')
+          "
+
+      - name: 提交回補進度（無變更自動跳過，安全 rebase 推送）
+        if: steps.brake.outputs.need_run == 'true'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data/
+          if git diff --staged --quiet; then
+            echo "本次無新回補資料變更，跳過提交"
+          else
+            git commit -m "data: 分批回補融資維持率與總經歷史 (v2.0)"
+            for i in 1 2 3; do
+              git pull --rebase --autostash origin main
+              git push && exit 0
+              sleep 4
+            done
+            exit 1
+          fi

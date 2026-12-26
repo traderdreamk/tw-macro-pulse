@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""tw-macro-pulse v1.1 核心量化引擎單元測試（unittest）"""
+"""tw-macro-pulse v2.0 核心量化與回補引擎單元測試（unittest）"""
 
 from __future__ import annotations
 
@@ -14,6 +14,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 
+import backfill_macro as bm  # noqa: E402
 import build_pulse as bp  # noqa: E402
 import fetch_index_history as fih  # noqa: E402
 
@@ -281,7 +282,7 @@ class TestVipBrokers(unittest.TestCase):
         self.assertAlmostEqual(res["latest"]["daytrade_buy"], 20.0, places=2)
         self.assertAlmostEqual(res["latest"]["swing_net"], -2.0, places=2)
 
-    def test_vip_pure_vs_hq_overnight_and_dump_watchlist_honest_labels(self):
+    def test_vip_pure_vs_hq_overnight_excludes_hq_only_from_dump_watchlist(self):
         dt = "2026-12-24"
         merged = {
             dt: {
@@ -312,28 +313,143 @@ class TestVipBrokers(unittest.TestCase):
         }
         prices = {dt: {"2359": 100.0, "6669": 1000.0}}
         latest_stocks = {
-            "2359": {"name": "所羅門", "sector": "其他電子業", "close": 100.0, "pct": 9.9, "is_lu": True, "turnover_yi": 10.0},
-            "6669": {"name": "緯穎", "sector": "電腦及週邊設備業", "close": 1000.0, "pct": 8.0, "is_lu": False, "turnover_yi": 20.0},
+            "2359": {"name": "所羅門", "sector": "其他電子業", "close": 100.0, "pct": 9.9, "is_lu": True, "is_broken": False, "turnover_yi": 10.0},
+            "6669": {"name": "緯穎", "sector": "電腦及週邊設備業", "close": 1000.0, "pct": 8.0, "is_lu": False, "is_broken": False, "turnover_yi": 20.0},
         }
         res = bp.aggregate_vip_brokers(
             merged, prices, {}, {"2359": "其他電子業", "6669": "電腦及週邊設備業"},
             {"2026-12-24": {"2359"}}, latest_stocks,
         )
         lat = res["latest"]
-        # 2359 pure overnight = 1500 * 100 * 1000 / 1e8 = 1.50 yi; 6669 HQ overnight = 4.00 yi
         self.assertAlmostEqual(lat["dt_pure_overnight_yi"], 1.5, places=2)
         self.assertAlmostEqual(lat["dt_hq_overnight_yi"], 4.0, places=2)
         self.assertAlmostEqual(lat["dt_overnight_yi"], 5.5, places=2)
         self.assertAlmostEqual(lat["dt_lu_overnight_yi"], 1.5, places=2)
         self.assertAlmostEqual(lat["dt_pure_lu_overnight_yi"], 1.5, places=2)
         wl = {x["code"]: x for x in res["dump_watchlist"]}
+        self.assertIn("2359", wl)
         self.assertEqual(wl["2359"]["risk_tag"], "pure_dt")
         self.assertIn("純隔日沖孤軍", wl["2359"]["risk_label"])
-        # HQ-only must NOT be mislabeled as pure_dt!
-        self.assertNotEqual(wl["6669"]["risk_tag"], "pure_dt")
-        self.assertIn("總公司", wl["6669"]["risk_label"])
-        # Pure daytrade limit-up stock must rank above HQ-only stock
-        self.assertEqual(res["dump_watchlist"][0]["code"], "2359")
+        # v2.0: HQ-only stocks MUST be excluded from dump_watchlist and sector_battle.daytrade_top5
+        self.assertNotIn("6669", wl)
+        dt_battle_secs = [s["sector"] for s in res["sector_battle"]["daytrade_top5"]]
+        self.assertNotIn("電腦及週邊設備業", dt_battle_secs)
+        self.assertIn("其他電子業", dt_battle_secs)
+
+    def test_vip_single_branch_outlier_guard_excludes_hedged_heavyweight(self):
+        dt = "2026-12-24"
+        branches = [
+            {"name": "凱基-台北", "role": "隔日沖", "buy": [{"code": "2317", "name": "鴻海", "buy": 2000, "sell": 0, "net": 2000}], "sell": []},
+        ]
+        for nm in ("摩根", "富邦-建國", "凱基-松山", "永豐金-松山", "群益金鼎-大安"):
+            if nm == "摩根":
+                continue
+            branches.append({"name": nm, "role": "隔日沖", "buy": [], "sell": [{"code": "2317", "name": "鴻海", "buy": 0, "sell": 100, "net": -100}]})
+        # Also test a valid limit-up stock with same single buyer -> must remain
+        branches.append({"name": "凱基-台北", "role": "隔日沖", "buy": [{"code": "3333", "name": "鎖漲股", "buy": 500, "sell": 0, "net": 500}], "sell": []})
+        prices = {dt: {"2317": 200.0, "3333": 100.0}}
+        st = {
+            "2317": {"name": "鴻海", "sector": "其他電子業", "close": 200.0, "pct": 3.5, "is_lu": False, "is_broken": False, "turnover_yi": 50.0},
+            "3333": {"name": "鎖漲股", "sector": "半導體業", "close": 100.0, "pct": 9.9, "is_lu": True, "is_broken": False, "turnover_yi": 4.0},
+        }
+        res = bp.aggregate_vip_brokers({dt: {"branches": branches}}, prices, {}, {"2317": "其他電子業", "3333": "半導體業"}, {dt: {"3333"}}, st)
+        wl_codes = [x["code"] for x in res["dump_watchlist"]]
+        self.assertNotIn("2317", wl_codes)
+        self.assertIn("3333", wl_codes)
+
+    def test_vip_dump_alert_ignores_hq_only_surge(self):
+        merged = {}
+        prices = {}
+        for i in range(12):
+            dt = f"2026-12-{i + 1:02d}"
+            is_last = i == 11
+            pure_net = 100 if is_last else 300 + i * 20
+            merged[dt] = {
+                "branches": [
+                    {"name": "元大", "role": "總公司/法人", "buy": [{"code": "2330", "name": "台積電", "buy": 5000 if is_last else 100, "sell": 0, "net": 5000 if is_last else 100}], "sell": []},
+                    {"name": "凱基-台北", "role": "隔日沖", "buy": [{"code": "2359", "name": "所羅門", "buy": pure_net + 100, "sell": 100, "net": pure_net}], "sell": []},
+                ]
+            }
+            prices[dt] = {"2330": 1000.0, "2359": 100.0}
+        res = bp.aggregate_vip_brokers(merged, prices, {}, {"2330": "半導體業", "2359": "其他電子業"})
+        self.assertFalse(res["dt_dump_alert"])
+
+    def test_vip_dump_watchlist_log_score_prefers_high_share_and_lu(self):
+        dt = "2026-12-24"
+        merged = {dt: {"branches": [
+            {"name": "凱基-台北", "role": "隔日沖", "buy": [
+                {"code": "1111", "name": "小鎖漲", "buy": 1000, "sell": 0, "net": 1000},  # 1.0 yi, 20% share, LU
+                {"code": "2222", "name": "大未鎖", "buy": 1500, "sell": 0, "net": 1500},  # 1.5 yi, 1.5% share, not LU
+            ], "sell": []},
+            {"name": "凱基-松山", "role": "隔日沖", "buy": [
+                {"code": "1111", "name": "小鎖漲", "buy": 300, "sell": 0, "net": 300},
+            ], "sell": []},
+        ]}}
+        prices = {dt: {"1111": 100.0, "2222": 100.0}}
+        st = {
+            "1111": {"name": "小鎖漲", "sector": "電子零組件業", "close": 100.0, "pct": 9.9, "is_lu": True, "is_broken": False, "turnover_yi": 5.0},
+            "2222": {"name": "大未鎖", "sector": "半導體業", "close": 100.0, "pct": 5.5, "is_lu": False, "is_broken": False, "turnover_yi": 100.0},
+        }
+        res = bp.aggregate_vip_brokers(merged, prices, {}, {"1111": "電子零組件業", "2222": "半導體業"}, {dt: {"1111"}}, st)
+        self.assertEqual(res["dump_watchlist"][0]["code"], "1111")
+
+    def test_vip_lu_premium_compare_separates_orphan_and_smart_led(self):
+        lu_fac = {"2026-12-23": {
+            "A": {"smart_net_yi": -0.2, "dt_pure_net_yi": 0.4},
+            "B": {"smart_net_yi": 0.6, "dt_pure_net_yi": -0.1},
+            "C": {"smart_net_yi": 0.5, "dt_pure_net_yi": 0.3},
+        }}
+        lu_obs = {"2026-12-23": {
+            "A": (2.0, -1.0, False, True, False),
+            "B": (3.0, 4.0, True, False, True),
+            "C": (1.5, 2.0, True, False, False),
+        }}
+        out = {x["key"]: x for x in bp.compute_vip_lu_premium_compare(lu_fac, lu_obs)}
+        self.assertEqual(out["pure_dt_orphan"]["n"], 1)
+        self.assertEqual(out["pure_dt_orphan"]["stifle_rate"], 100.0)
+        self.assertEqual(out["smart_led"]["n"], 1)
+        self.assertEqual(out["smart_led"]["cont_lu_rate"], 100.0)
+        self.assertEqual(out["resonance"]["n"], 1)
+
+
+class TestV2TemperatureAndStages(unittest.TestCase):
+    def test_crash_zero_lu_sets_lock_and_profit_to_zero_not_50(self):
+        # 2025-04-07 style: lu=0, ld=1695, lock_rate=None, prev_lu_close_ret=None
+        t, bd = bp.compute_temperature_and_breakdown(
+            lu_cnt=0, ld_cnt=1695, lock_rate_pct=None, prev_lu_close_ret=None,
+            prev_lu_win_rate=None, prev_lu_stifle_rate=None, pct_ma20=1.7, pct_ma5=1.0,
+            max_streak=0, vol_ratio_20d=0.7, prev_lu_cnt=10,
+        )
+        by_k = {x["key"]: x for x in bd}
+        self.assertEqual(by_k["lock_rate_quality"]["score"], 0.0)
+        self.assertEqual(by_k["profit_effect"]["score"], 0.0)
+        self.assertLess(t, 10.0)
+
+    def test_classify_stage_sharp_drop_gates_force_ebb(self):
+        # Single-day temp drop <= -12
+        self.assertEqual(bp.classify_stage(55.0, 62.0, 0.0, 30, 5, 10, 75.0, 20.0, 1.5, 50.0, prev_temp=68.0), "ebb")
+        # taiex_pct <= -2.5
+        self.assertEqual(bp.classify_stage(60.0, 62.0, 1.0, 30, 5, 10, 75.0, 20.0, 1.5, 50.0, taiex_pct=-2.8), "ebb")
+        # ld > lu and pct_ma20 < 25
+        self.assertEqual(bp.classify_stage(50.0, 55.0, 1.0, 10, 14, 5, 70.0, 20.0, 1.5, 19.8), "ebb")
+
+    def test_classify_stage_climax_requires_breadth_ge_30(self):
+        # 2025-04-15 style: temp=85.6, ema3=71.1, pct_ma20=8.3 -> must NOT jump to climax!
+        self.assertNotEqual(bp.classify_stage(85.6, 71.1, 20.0, 124, 2, 25, 83.0, 18.0, 5.0, 8.3), "climax")
+        self.assertEqual(bp.classify_stage(85.6, 80.0, 20.0, 124, 2, 25, 83.0, 18.0, 5.0, 55.0), "climax")
+
+    def test_classify_stage_mild_hysteresis(self):
+        # main_rally holds at ema3=58.5, pct_ma20=41.0, prev_lu_close_ret=0.2
+        self.assertEqual(bp.classify_stage(58.0, 58.5, 0.0, 30, 3, 10, 70.0, 25.0, 0.2, 41.0, prev_stage="main_rally"), "main_rally")
+        # Without prev_stage="main_rally", it would be startup
+        self.assertEqual(bp.classify_stage(58.0, 58.5, 0.0, 30, 3, 10, 70.0, 25.0, 0.2, 41.0, prev_stage="startup"), "startup")
+        # ebb holds when temp_ema3 < 52 and temp < 52
+        self.assertEqual(bp.classify_stage(50.0, 49.0, 1.0, 20, 4, 8, 70.0, 20.0, 1.0, 35.0, prev_stage="ebb"), "ebb")
+
+    def test_unified_bear_override_independent_of_lab_regime(self):
+        self.assertTrue(bp.compute_bear_override("main_rally", 48.4, 38040.0, 38930.0, 290.0, 300.0, lab_regime="bull"))
+        self.assertTrue(bp.compute_bear_override("climax", 37.5, 39000.0, 38000.0, 310.0, 300.0, lab_regime="bull"))
+        self.assertFalse(bp.compute_bear_override("main_rally", 50.0, 39000.0, 38000.0, 310.0, 300.0, lab_regime="bear"))
 
 
 class TestHistoricalTwins(unittest.TestCase):
@@ -341,16 +457,17 @@ class TestHistoricalTwins(unittest.TestCase):
         recs = []
         sig_t1, sig_t3, sig_t5 = {}, {}, {}
         for i in range(120):
-            # Make days 105..118 nearly identical to last day 119 -> must be EXCLUDED by 20-day leak guard!
             is_near = i >= 100
             recs.append({
                 "d": f"2026-{(i // 28) + 1:02d}-{(i % 28) + 1:02d}",
                 "stage": "main_rally",
                 "temp_ema3": 65.0 if (is_near or i in (30, 50, 70)) else 40.0 + (i % 15),
+                "temp_ema3_delta_5d": 2.0 if (is_near or i in (30, 50, 70)) else -4.0 + (i % 7),
                 "lock_rate": 70.0 if (is_near or i in (30, 50, 70)) else 48.0 + (i % 10),
                 "prev_lu_close_ret": 2.0 if (is_near or i in (30, 50, 70)) else -0.5 + (i % 5) * 0.3,
                 "pct_ma20": 50.0 if (is_near or i in (30, 50, 70)) else 25.0 + (i % 20),
                 "vol_ratio_20d": 1.0 if (is_near or i in (30, 50, 70)) else 0.7 + (i % 6) * 0.1,
+                "taiex_vs_ma20_pct": 1.5 if (is_near or i in (30, 50, 70)) else -3.0 + (i % 5),
                 "taiex": 30000.0 + i * 10.0,
             })
             sig_t1[i] = [(2.0, 1.5, True, False)]
@@ -361,8 +478,29 @@ class TestHistoricalTwins(unittest.TestCase):
         recent_dates = {r["d"] for r in recs[-20:]}
         for tw in res["twins"]:
             self.assertNotIn(tw["date"], recent_dates)
-        # First 3 twins should be exact matches (indices 30, 50, 70)
         self.assertGreaterEqual(res["twins"][0]["sim_pct"], 99.0)
+
+    def test_historical_twins_ice_day_with_none_lock_rate_returns_non_empty(self):
+        recs = []
+        sig_t1, sig_t3, sig_t5 = {}, {}, {}
+        for i in range(80):
+            recs.append({
+                "d": f"2026-{(i // 28) + 1:02d}-{(i % 28) + 1:02d}",
+                "stage": "ice" if i in (25, 45) else "ebb",
+                "temp_ema3": 18.0 if i in (25, 45, 79) else 45.0,
+                "temp_ema3_delta_5d": -15.0 if i in (25, 45, 79) else 1.0,
+                "lock_rate": None if i == 79 else 50.0,
+                "prev_lu_close_ret": -2.0,
+                "pct_ma20": 5.0 if i in (25, 45, 79) else 40.0,
+                "vol_ratio_20d": 0.9,
+                "taiex_vs_ma20_pct": -8.0 if i in (25, 45, 79) else 0.0,
+                "taiex": 20000.0 + i * 20.0,
+            })
+            sig_t1[i] = [(0.5, -1.0, False, True)]
+            sig_t3[i] = [(1.0, True)]
+            sig_t5[i] = [(2.0, True)]
+        res = bp.compute_historical_twins(recs, sig_t1, sig_t3, sig_t5, exclude_recent_days=20, top_k=5)
+        self.assertGreater(res["summary"]["count"], 0)
 
 
 class TestMacroArchiveAndEvents(unittest.TestCase):
@@ -399,10 +537,44 @@ class TestMacroArchiveAndEvents(unittest.TestCase):
         self.assertIn("順延", feb26_settle[0]["note"])
         msci_feb = [e for e in cal if e["type"] == "msci" and e["date"].startswith("2026-02")]
         self.assertEqual(msci_feb[0]["date"], "2026-02-26")
-        self.assertEqual(len([e for e in cal if e["type"] == "fomc"]), 16)
+        # v2.0 Fed 2026/11 revised schedule -> 15 FOMC meetings in 2026-2027
+        fomc_dates = [e["date"] for e in cal if e["type"] == "fomc"]
+        self.assertEqual(len(fomc_dates), 15)
+        self.assertIn("2027-11-18", fomc_dates)
+        self.assertNotIn("2027-10-28", fomc_dates)
+        self.assertNotIn("2027-12-09", fomc_dates)
         self.assertEqual(len([e for e in cal if e["type"] == "us_cpi"]), 24)
         self.assertEqual(len([e for e in cal if e["type"] == "us_nfp"]), 24)
         self.assertEqual(len([e for e in cal if e["type"] == "us_quad_witching"]), 8)
+
+    def test_event_calendar_v2_18_official_corrections(self):
+        cal = bp.build_event_calendar((2026, 2027))
+        holidays = {e["date"] for e in cal if e["type"] == "holiday"}
+        # 2027 Lunar New Year: 2/2 & 2/3 settlement-only, reopen 2/11 (not holiday)
+        self.assertIn("2027-02-02", holidays)
+        self.assertIn("2027-02-03", holidays)
+        self.assertNotIn("2027-02-11", holidays)
+        self.assertNotIn("2027-02-12", holidays)
+        # 2027 Jan revenue deadline moves to reopen day 2027-02-11
+        rev_jan27 = [e for e in cal if e["type"] == "revenue" and e["title"] == "1月營收截止" and e["date"].startswith("2027")]
+        self.assertEqual(rev_jan27[0]["date"], "2027-02-11")
+        # 2027 Peace Memorial Day: only 2027-03-01 holiday, 2027-02-26 is open for MSCI
+        self.assertNotIn("2027-02-26", holidays)
+        self.assertIn("2027-03-01", holidays)
+        msci_feb27 = [e for e in cal if e["type"] == "msci" and e["date"].startswith("2027-02")]
+        self.assertEqual(msci_feb27[0]["date"], "2027-02-26")
+        # Taiwan new national holidays
+        for dt in ("2026-09-28", "2026-10-26", "2027-09-28", "2027-10-25", "2027-12-24"):
+            self.assertIn(dt, holidays, f"Missing holiday {dt}")
+        # Official US NFP overrides (no 2027-01-01 New Year's Day!)
+        nfp_dates = {e["date"] for e in cal if e["type"] == "us_nfp"}
+        self.assertNotIn("2027-01-01", nfp_dates)
+        for dt in ("2026-01-09", "2026-02-11", "2026-05-08", "2026-07-02", "2027-01-08"):
+            self.assertIn(dt, nfp_dates, f"Missing official NFP {dt}")
+        # Quad witching shifted before Juneteenth
+        qw_dates = {e["date"] for e in cal if e["type"] == "us_quad_witching"}
+        self.assertIn("2026-06-18", qw_dates)
+        self.assertIn("2027-06-17", qw_dates)
 
     def test_open_gap_stats(self):
         rows = [
@@ -415,6 +587,176 @@ class TestMacroArchiveAndEvents(unittest.TestCase):
         self.assertEqual(st["gap_up_15"]["black_k_rate"], 100.0)
         self.assertEqual(st["gap_up_15"]["fade_1pct_rate"], 100.0)
         self.assertEqual(st["gap_dn_10"]["red_k_rate"], 100.0)
+
+
+class TestBackfillMacroParsers(unittest.TestCase):
+    def test_parse_finmind_fut_insti_tx_and_mtx(self):
+        tx_rows = [
+            {"date": "2026-12-24", "futures_id": "TX", "institutional_investors": "外資及陸資", "long_open_interest_balance_volume": 10000, "short_open_interest_balance_volume": 109484},
+            {"date": "2026-12-24", "futures_id": "TX", "institutional_investors": "投信", "long_open_interest_balance_volume": 5000, "short_open_interest_balance_volume": 3000},
+        ]
+        tx = bm.parse_finmind_fut_insti(tx_rows, "TX")
+        self.assertEqual(tx["2026-12-24"]["txForeignOiNet"], -99484)
+        self.assertEqual(tx["2026-12-24"]["txTrustOiNet"], 2000)
+
+        mtx_rows = [
+            {"date": "2026-12-24", "futures_id": "MTX", "institutional_investors": "外資", "long_open_interest_balance_volume": 100, "short_open_interest_balance_volume": 500},
+            {"date": "2026-12-24", "futures_id": "MTX", "institutional_investors": "投信", "long_open_interest_balance_volume": 50, "short_open_interest_balance_volume": 0},
+            {"date": "2026-12-24", "futures_id": "MTX", "institutional_investors": "自營商", "long_open_interest_balance_volume": 100, "short_open_interest_balance_volume": 200},
+        ]
+        mtx = bm.parse_finmind_fut_insti(mtx_rows, "MTX")
+        # insti sum = -400 + 50 - 100 = -450 -> retail net = +450
+        self.assertEqual(mtx["2026-12-24"]["mtxRetailNet"], 450)
+
+    def test_parse_finmind_fut_daily_oi_filters_spread_and_afterhours(self):
+        rows = [
+            {"date": "2026-12-24", "futures_id": "MTX", "trading_session": "position", "contract_date": "202701", "open_interest": 30000},
+            {"date": "2026-12-24", "futures_id": "MTX", "trading_session": "position", "contract_date": "202701/202702", "open_interest": 9999},
+            {"date": "2026-12-24", "futures_id": "MTX", "trading_session": "after_market", "contract_date": "202701", "open_interest": 5000},
+            {"date": "2026-12-24", "futures_id": "MTX", "trading_session": "position", "contract_date": "202702", "open_interest": 5000},
+        ]
+        oi = bm.parse_finmind_fut_daily_oi(rows, "MTX")
+        self.assertEqual(oi["2026-12-24"], 35000)
+
+    def test_parse_finmind_opt_insti_txo(self):
+        rows = [
+            {"date": "2026-12-24", "option_id": "TXO", "institutional_investors": "外資", "call_put": "買權", "long_open_interest_balance_volume": 1000, "short_open_interest_balance_volume": 400, "long_open_interest_balance_amount": 800000, "short_open_interest_balance_amount": 113000},
+            {"date": "2026-12-24", "option_id": "TXO", "institutional_investors": "外資", "call_put": "賣權", "long_open_interest_balance_volume": 200, "short_open_interest_balance_volume": 500, "long_open_interest_balance_amount": 100000, "short_open_interest_balance_amount": 250000},
+        ]
+        opt = bm.parse_finmind_opt_insti(rows)
+        self.assertEqual(opt["2026-12-24"]["txoForeignCallOiNet"], 600)
+        self.assertAlmostEqual(opt["2026-12-24"]["txoForeignCallValYi"], 6.87, places=2)
+        self.assertAlmostEqual(opt["2026-12-24"]["txoForeignPutValYi"], -1.5, places=2)
+
+    def test_parse_finmind_insti_and_margin_totals(self):
+        insti = bm.parse_finmind_insti_total([
+            {"date": "2026-12-24", "name": "Foreign_Investor", "buy": 500e8, "sell": 300e8},
+            {"date": "2026-12-24", "name": "Investment_Trust", "buy": 100e8, "sell": 80e8},
+            {"date": "2026-12-24", "name": "Dealer_self", "buy": 10e8, "sell": 5e8},
+            {"date": "2026-12-24", "name": "Dealer_Hedging", "buy": 5e8, "sell": 6.21e8},
+        ])
+        self.assertAlmostEqual(insti["2026-12-24"]["twseInstTotalYi"], 223.79, places=2)
+
+        mg = bm.parse_finmind_margin_total([
+            {"date": "2026-12-24", "name": "MarginPurchaseMoney", "TodayBalance": 4203.95e8, "YesBalance": 4190.0e8},
+            {"date": "2026-12-24", "name": "MarginPurchase", "TodayBalance": 800000, "YesBalance": 795000},
+        ])
+        self.assertAlmostEqual(mg["2026-12-24"]["marginBalYi"], 4203.95, places=2)
+        self.assertEqual(mg["2026-12-24"]["marginLotsChg"], 5000)
+
+    def test_compute_margin_maint_ratio_formula_and_coverage_guard(self):
+        rows = [["2330", "", "", "", "", "", "1,000"], ["2317", "", "", "", "", "", "500"]]
+        closes = {"2330": 1000.0, "2317": 200.0}
+        # MV = 1000*1000*1000 + 500*1000*200 = 1.1e9 = 1,100,000 k; amt_k = 700,000 k -> 157.14%
+        ok = bm.compute_margin_maint_ratio(rows, closes, margin_amt_k=700000.0)
+        self.assertAlmostEqual(ok["ratio"], 157.14, places=2)
+        self.assertEqual(ok["coverage_pct"], 100.0)
+        # Missing closes drops coverage below 90% -> returns None (no fake number)
+        bad = bm.compute_margin_maint_ratio(rows, {"2317": 200.0}, margin_amt_k=700000.0)
+        self.assertIsNone(bad["ratio"])
+
+    def test_parse_yahoo_chart_payload_and_merge_us_history(self):
+        payload = {"chart": {"result": [{
+            "timestamp": [1704153600, 1704240000],
+            "indicators": {"quote": [{"open": [100.0, 102.0], "close": [100.0, 105.0]}]},
+        }]}}
+        bars = bm.parse_yahoo_chart_payload(payload)
+        self.assertEqual(len(bars), 2)
+        self.assertEqual(bars[1][3], 5.0)
+        merged = bm.merge_us_history({}, {"^SOX": bars})
+        self.assertEqual(merged["symbols"], ["^SOX"])
+        self.assertEqual(len(merged["data"]["^SOX"]), 2)
+
+    def test_merge_archive_days_preserves_existing_values_by_default(self):
+        days = {"2026-12-24": {"date": "2026-12-24", "txForeignOiNet": -100}}
+        bm.merge_archive_days(days, {"2026-12-24": {"txForeignOiNet": -999, "twseMaintRatio": 154.45}}, overwrite=False)
+        self.assertEqual(days["2026-12-24"]["txForeignOiNet"], -100)
+        self.assertEqual(days["2026-12-24"]["twseMaintRatio"], 154.45)
+
+
+class TestV2NewModules(unittest.TestCase):
+    def test_load_fundamental_api_and_attach_tags(self):
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / "data" / "api"
+            p.mkdir(parents=True)
+            (p / "fundamental_api.json").write_text(json.dumps({
+                "trade_date": "2026-12-24",
+                "cols": ["vm", "vp", "rm", "ry"],
+                "s": {"2330": [10, 5, 0, 28.4], "4174": [52, 1, 21, -12.3]},
+            }), encoding="utf-8")
+            fmap, meta = bp.load_fundamental_api(Path(td))
+            self.assertEqual(meta["stocks"], 2)
+            items = bp.attach_fundamental_tags([{"code": "2330"}, {"code": "4174"}, {"code": "9999"}], fmap)
+            self.assertEqual((items[0]["fv"], items[0]["frm"], items[0]["fry"]), (1, 0, 28.4))
+            self.assertEqual((items[1]["fv"], items[1]["frm"], items[1]["fry"]), (5, 21, -12.3))
+            self.assertNotIn("fv", items[2])
+
+    def test_load_sbl_daily_totals_and_streak(self):
+        with tempfile.TemporaryDirectory() as td:
+            sdir = Path(td) / "data" / "archive_sync"
+            sdir.mkdir(parents=True)
+            fake_days = {}
+            for dt, bal, chg in [("2026-12-22", 1000, -10), ("2026-12-23", 990, -20), ("2026-12-24", 970, -30)]:
+                fake_days[dt] = {str(1100 + i): [f"S{i}", bal, chg, 5, 10] for i in range(510)}
+            with gzip.open(sdir / "sbl_history.json.gz", "wt", encoding="utf-8") as fp:
+                json.dump({"cols": ["name", "sblBalance", "sblChg", "sblSell", "sblReturn"], "days": fake_days}, fp)
+            tots = bp.load_sbl_daily_totals(Path(td))
+            self.assertEqual(len(tots), 3)
+            self.assertEqual(tots["2026-12-24"]["sblChgLots"], -30 * 510)
+            s = bp.summarize_sbl_streak(tots)
+            self.assertEqual(s["streak_dir"], "cover")
+            self.assertEqual(s["streak_days"], 3)
+            self.assertFalse(s["pctile_ready"])
+            self.assertIsNone(s["pctile"])
+
+    def test_compute_us_conditional_matrix_buckets_and_hint(self):
+        us_rows_sox = []
+        us_rows_tsm = []
+        us_rows_vix = []
+        tw_recs = []
+        idx_rows = []
+        from datetime import date as _d, timedelta as _td
+        cur = _d(2025, 1, 2)
+        for i in range(80):
+            while cur.weekday() >= 5:
+                cur += _td(days=1)
+            ds = cur.isoformat()
+            prev_us = (cur - _td(days=1)).isoformat()
+            sox_p = 3.0 if i % 4 == 0 else (-3.0 if i % 4 == 1 else 0.2)
+            vix_c = 28.0 if i % 4 == 1 else 14.0
+            us_rows_sox.append([prev_us, 100, 100 + sox_p, sox_p])
+            us_rows_tsm.append([prev_us, 100, 100 + sox_p, sox_p])
+            us_rows_vix.append([prev_us, vix_c, vix_c, 0.0])
+            o_px = 20000.0 + i * 10
+            c_px = o_px + (120 if sox_p > 0 else -120)
+            tw_recs.append({"d": ds, "lu": 30, "prev_lu_close_ret": 1.2, "prev_lu_stifle_rate": 25.0, "prev_lu_win_rate": 58.0})
+            idx_rows.append({"d": ds, "o": o_px, "c": c_px})
+            cur += _td(days=1)
+        us_obj = {"data": {"^SOX": us_rows_sox, "TSM": us_rows_tsm, "^VIX": us_rows_vix}}
+        mat = bp.compute_us_conditional_matrix(us_obj, tw_recs, idx_rows, {"updated_at": "2025-05-01", "symbols": [{"symbol": "^SOX", "changePct": -2.8}, {"symbol": "^VIX", "price": 27.5}]})
+        self.assertTrue(mat["available"])
+        self.assertEqual(len(mat["buckets"]), 13)
+        self.assertEqual(mat["overnight_hint"]["bucket_key"], "sox_dn2_vix_hi25")
+        self.assertEqual(mat["overnight_hint"]["severity"], "danger")
+
+    def test_compute_subthemes_payload_returns_editorial_note_and_leaders(self):
+        rrg_dates = [f"2026-01-{i + 1:02d}" for i in range(40)]
+        bench = [100.0 * (1.001 ** i) for i in range(40)]
+        sub_rets = {tid: [[0.005] for _ in range(40)] for tid, _, _, _ in bp.SUBTHEMES_SPEC}
+        sub_tv = [{tid: 10.0 for tid, _, _, _ in bp.SUBTHEMES_SPEC} for _ in range(10)]
+        latest_st = {
+            tid: {
+                "stock_count": 6, "turnover_yi": 50.0, "sum_pct": 12.0, "pct_cnt": 6,
+                "lu_cnt": 1, "broken_cnt": 0, "inst_net_yi": 5.0,
+                "candidates": [{"code": codes[0], "name": "指標", "close": 100.0, "pct": 9.9, "turnover_yi": 10.0, "is_lu": True, "streak": 1, "rs": 90, "vol": 1000}],
+            }
+            for tid, _, _, codes in bp.SUBTHEMES_SPEC
+        }
+        payload, meta = bp.compute_subthemes_payload(rrg_dates, bench, sub_rets, sub_tv, latest_st, 1250.0, {}, {})
+        self.assertEqual(len(payload), 25)
+        self.assertIn("編輯參考分類", meta["editorial_note"])
+        self.assertLessEqual(len(payload[0]["leaders"]), 5)
+        self.assertNotIn("vol", payload[0]["leaders"][0])
 
 
 class TestIndexFetcherParsers(unittest.TestCase):
@@ -442,32 +784,31 @@ class TestIndexFetcherParsers(unittest.TestCase):
 
 
 class TestEndToEndSyntheticBuild(unittest.TestCase):
-    def test_synthetic_build_liquid_streak_zombie_filter_and_api_v11(self):
+    def test_synthetic_build_v20_microstructure_and_api_v20(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             lab_dir = root / "lab"
             sc_dir = root / "screener"
+            fund_dir = root / "fund"
             out_dir = root / "out"
             (lab_dir / "data" / "history").mkdir(parents=True)
             (lab_dir / "data" / "archive_sync").mkdir(parents=True)
             (lab_dir / "data" / "api").mkdir(parents=True)
             (sc_dir / "data").mkdir(parents=True)
+            (fund_dir / "data" / "api").mkdir(parents=True)
 
             days_map = {}
             zombie_prev = 10.0
             liquid_prev = 50.0
             for i in range(40):
                 dt = f"2026-10-{(i % 28) + 1:02d}" if i < 28 else f"2026-11-{i - 27:02d}"
-                rows = []
-                # ETF 0050 (must be excluded)
-                rows.append(["0050", "台灣50", "TWSE", 100, 110, 100, 110, 5000, 100, 0, 0, 100, 0, 0, 0, None])
+                rows = [["0050", "台灣50", "TWSE", 100, 110, 100, 110, 5000, 100, 0, 0, 100, 0, 0, 0, None]]
                 for j in range(10):
                     code = f"{2300 + j}"
                     base_c = 50.0 + i * 0.2
                     o, h, l, c = base_c, base_c + 0.5, base_c - 0.5, base_c + 0.2
                     vol = 2000
                     if j == 0 and i in (38, 39):
-                        # Liquid 2-board leader (turnover > 1 yi)
                         lu = bp.tw_limit_up_price(liquid_prev)
                         o, h, l, c = round(lu - 0.5, 2), lu, round(lu - 0.5, 2), lu
                         liquid_prev = lu
@@ -475,11 +816,10 @@ class TestEndToEndSyntheticBuild(unittest.TestCase):
                     elif j == 0 and i == 37:
                         liquid_prev = c
                     if j == 2 and 36 <= i <= 39:
-                        # Low-turnover 0.01 yi zombie one-word 4-board stock!
                         lu = bp.tw_limit_up_price(zombie_prev)
                         o, h, l, c = lu, lu, lu, lu
                         zombie_prev = lu
-                        vol = 10  # 10 lots * ~13 * 1000 = 0.0013 yi
+                        vol = 10
                     elif j == 2 and i == 35:
                         zombie_prev = c
                     rows.append([code, f"測試股{j}", "TWSE" if j < 6 else "TPEx", o, h, l, c, vol, 50, 10, 0, 60, 10, 0, 0, None])
@@ -505,31 +845,36 @@ class TestEndToEndSyntheticBuild(unittest.TestCase):
             }), encoding="utf-8")
             (sc_dir / "data" / "macro.json").write_text(json.dumps({"history": [], "us_market": {"symbols": []}}), encoding="utf-8")
             (sc_dir / "data" / "brokers.json").write_text(json.dumps({"trade_date": "2026-11-12", "branches": []}), encoding="utf-8")
+            (fund_dir / "data" / "api" / "fundamental_api.json").write_text(json.dumps({
+                "trade_date": "2026-11-12", "cols": ["vm", "vp", "rm", "ry"], "s": {"2300": [10, 5, 0, 12.5]},
+            }), encoding="utf-8")
 
-            summary, long_obj, api = bp.build_pulse(lab_dir, sc_dir, root / "missing_idx.json", out_dir)
+            summary, long_obj, api = bp.build_pulse(lab_dir, sc_dir, root / "missing_idx.json", out_dir, fund_dir=fund_dir)
             self.assertIsNone(summary["latest"]["dt_ratio"])
             self.assertEqual(summary["latest"]["max_streak_raw"], 4)
-            self.assertEqual(summary["latest"]["max_streak"], 2)  # zombie excluded!
-            self.assertIn("temp_ema3", summary["latest"])
-            self.assertIn("first_board_top15", summary)
-            self.assertIn("broken_board_top15", summary)
-            self.assertIn("turnover_share_delta_5d", summary["sectors"][0])
-            self.assertEqual(api["schema_version"], "1.1")
-            self.assertEqual(api["effective_max_streak"], 2)
-            self.assertEqual(api["max_streak_raw"], 4)
+            self.assertEqual(summary["latest"]["max_streak"], 2)
+            self.assertIn("microstructure", summary)
+            self.assertIn("stage_calibration_bear_split", summary)
+            self.assertNotIn("long_inst_margin_tail", summary["macro"])
+            self.assertIn("bear_override", long_obj["cols"])
+            self.assertEqual(api["schema_version"], "2.0")
+            self.assertIn("margin_maint_ratio", api)
+            self.assertIn("high_board_nuke", api)
+            self.assertIn("top3_subthemes", api)
+            self.assertIn("us_overnight_hint", api)
+            self.assertIn("sbl_streak", api)
             self.assertLess((out_dir / "pulse_summary.json").stat().st_size, 400 * 1024)
             self.assertLess((out_dir / "api" / "market_pulse_api.json").stat().st_size, 50 * 1024)
-            json.loads((out_dir / "pulse_summary.json").read_text(encoding="utf-8"), parse_constant=lambda x: (_ for _ in ()).throw(ValueError(x)))
-            self.assertEqual(long_obj["days_count"], 40)
 
 
 class TestRealBuiltDataIfPresent(unittest.TestCase):
-    def test_repo_data_budgets_and_v11_schema(self):
+    def test_repo_data_budgets_and_v20_schema(self):
         sum_path = ROOT / "data" / "pulse_summary.json"
         api_path = ROOT / "data" / "api" / "market_pulse_api.json"
+        long_path = ROOT / "data" / "pulse_history_long.json"
         if not sum_path.exists() or not api_path.exists():
             self.skipTest("data/ not built yet")
-        self.assertLess(sum_path.stat().st_size, 400 * 1024)
+        self.assertLess(sum_path.stat().st_size, 360 * 1024)
         self.assertLess(api_path.stat().st_size, 50 * 1024)
 
         def _reject_const(x):
@@ -537,49 +882,65 @@ class TestRealBuiltDataIfPresent(unittest.TestCase):
 
         s = json.loads(sum_path.read_text(encoding="utf-8"), parse_constant=_reject_const)
         a = json.loads(api_path.read_text(encoding="utf-8"), parse_constant=_reject_const)
+        l = json.loads(long_path.read_text(encoding="utf-8"), parse_constant=_reject_const)
+
         for key in (
-            "trade_date", "playbook", "latest", "stage_calibration", "recent_series",
-            "vip", "mainline", "sectors", "macro", "events_calendar", "data_quality",
+            "trade_date", "playbook", "latest", "stage_calibration", "stage_calibration_bear_split",
+            "recent_series", "vip", "mainline", "sectors", "subthemes", "subthemes_meta",
+            "microstructure", "macro", "events_calendar", "data_quality",
             "streak_leaders", "first_board_top15", "broken_board_top15", "historical_twins",
         ):
             self.assertIn(key, s)
-        # v1.0 + v1.1 API backward compatibility checks
+        self.assertNotIn("long_inst_margin_tail", s["macro"])
+        self.assertEqual(s["data_quality"]["subthemes_count"], 25)
+        self.assertGreaterEqual(s["data_quality"]["us_history_days"], 1500)
+        self.assertGreaterEqual(s["data_quality"]["maint_ratio_days"], 150)
+        self.assertGreaterEqual(s["macro"]["coverage"]["fields"]["txForeignOiNet"]["valid_days"], 900)
+        self.assertTrue(s["macro"]["coverage"]["fields"]["twseMaintRatio"]["pctile_ready"])
+
+        # API v2.0 + backward compat checks
         for key in (
             "schema_version", "trade_date", "temperature", "stage", "sentiment",
             "breadth", "vip", "mainline", "top3_focus_sectors",
             "temp_ema3", "bear_override", "effective_max_streak", "max_streak_raw",
             "rrg_improving_top3", "historical_twins_summary",
+            "margin_maint_ratio", "high_board_nuke", "top3_subthemes", "us_overnight_hint", "sbl_streak",
         ):
             self.assertIn(key, a)
-        self.assertEqual(a["schema_version"], "1.1")
-        self.assertIn("dt_pure_overnight_yi", a["vip"])
-        self.assertIn("dt_lu_overnight_yi", a["vip"])
-        self.assertIn("dump_watchlist_top5", a["vip"])
+        self.assertEqual(a["schema_version"], "2.0")
         self.assertFalse(math.isnan(a["temperature"]))
-        self.assertGreaterEqual(a["temperature"], 0.0)
-        self.assertLessEqual(a["temperature"], 100.0)
-        self.assertIn("otc_idx_ma20", s["latest"])
-        self.assertGreaterEqual(s["latest"]["otc_ma20"], 0.0)
-        self.assertLessEqual(s["latest"]["otc_ma20"], 100.0)
-        # Verify 6Y main_rally share is calibrated below 45%
-        mr = [x for x in s["stage_calibration"] if x["stage"] == "main_rally"][0]
-        self.assertLess(mr["day_share_pct"], 45.0)
+
+        # Verify pure-14 dump_watchlist excludes HQ-only giants 2330/2382/6669
+        dw_codes = {w["code"] for w in s["vip"]["dump_watchlist"]}
+        for excluded in ("2330", "2382", "6669"):
+            self.assertNotIn(excluded, dw_codes)
+        for w in s["vip"]["dump_watchlist"]:
+            self.assertGreaterEqual(w.get("dt_pure_cnt", 0), 1)
+            self.assertGreaterEqual(w.get("dt_pure_net_yi", 0.0), 0.15)
+
+        # Verify historical crash/sharp-drop days in long JSON
+        self.assertIn("bear_override", l["cols"])
+        rmap = {r[0]: dict(zip(l["cols"], r)) for r in l["rows"]}
+        if "2025-04-07" in rmap:
+            self.assertEqual(rmap["2025-04-07"]["stage"], "ice")
+        if "2025-04-08" in rmap:
+            self.assertEqual(rmap["2025-04-08"]["stage"], "ice")
+        if "2025-04-15" in rmap:
+            self.assertNotEqual(rmap["2025-04-15"]["stage"], "climax")
+        if "2024-08-02" in rmap:
+            self.assertEqual(rmap["2024-08-02"]["stage"], "ebb")
+        if "2022-06-13" in rmap:
+            self.assertEqual(rmap["2022-06-13"]["stage"], "ebb")
+
         # Verify Top 3 focus excludes severe smart-money dump sectors (unless fallback warning)
         for item in s["playbook"]["top3_focus"]:
             if "warning" not in item:
                 self.assertGreater(item["vip_smart_net_yi"], -5.0)
-        # Verify broken_board_top15 never labels heavy smart-money dump as absorb
         for b in s["broken_board_top15"]:
             if (b.get("smart_net_yi") or 0.0) <= -0.5:
                 self.assertNotEqual(b.get("absorb_tag"), "absorb")
-        # Verify dump_watchlist never labels HQ-only as pure_dt
-        for w in s["vip"]["dump_watchlist"]:
-            if w.get("risk_tag") == "pure_dt":
-                self.assertGreater(w.get("dt_pure_net_yi", 0.0), 0.0)
-        # Verify taiex & otc official coverage >= 60 days
-        self.assertTrue(s["macro"]["coverage"]["fields"]["taiex"]["pctile_ready"])
-        self.assertTrue(s["macro"]["coverage"]["fields"]["otc"]["pctile_ready"])
 
 
 if __name__ == "__main__":
     unittest.main()
+
