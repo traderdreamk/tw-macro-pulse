@@ -1,4 +1,4 @@
-name: 每日盤後動能水溫更新 (Daily Pulse Sync)
+name: 每日盤後動能水溫更新 (Daily Pulse Sync v1.1)
 
 on:
   schedule:

@@ -17,6 +17,7 @@ const reqTxt = fs.readFileSync(path.join(ROOT, "requirements.txt"), "utf8");
 const workflowYml = fs.readFileSync(path.join(ROOT, ".github/workflows/daily_pulse.yml"), "utf8");
 const agentsMd = fs.readFileSync(path.join(ROOT, "AGENTS.md"), "utf8");
 const memoryMd = fs.readFileSync(path.join(ROOT, "PROJECT_MEMORY.md"), "utf8");
+const readmeMd = fs.readFileSync(path.join(ROOT, "README.md"), "utf8");
 
 function loadAppSandbox(storageSeed = {}) {
   const store = new Map(Object.entries(storageSeed));
@@ -68,7 +69,7 @@ function loadAppSandbox(storageSeed = {}) {
 
 test("index.html has zero duplicate element IDs", () => {
   const ids = [...indexHtml.matchAll(/\bid="([^"]+)"/g)].map((m) => m[1]);
-  assert.ok(ids.length >= 40, `Expected >=40 IDs, got ${ids.length}`);
+  assert.ok(ids.length >= 60, `Expected >=60 IDs in v1.1, got ${ids.length}`);
   const counts = new Map();
   for (const id of ids) counts.set(id, (counts.get(id) || 0) + 1);
   const dups = [...counts.entries()].filter(([, c]) => c > 1);
@@ -78,7 +79,7 @@ test("index.html has zero duplicate element IDs", () => {
 test("all getElementById targets in assets/app.js exist in index.html", () => {
   const htmlIds = new Set([...indexHtml.matchAll(/\bid="([^"]+)"/g)].map((m) => m[1]));
   const jsIds = [...new Set([...appJs.matchAll(/getElementById\(\s*["']([^"']+)["']\s*\)/g)].map((m) => m[1]))];
-  assert.ok(jsIds.length >= 25, `Expected >=25 getElementById refs, got ${jsIds.length}`);
+  assert.ok(jsIds.length >= 35, `Expected >=35 getElementById refs, got ${jsIds.length}`);
   const missing = jsIds.filter((id) => !htmlIds.has(id));
   assert.deepEqual(missing, [], `Missing HTML IDs: ${JSON.stringify(missing)}`);
 });
@@ -166,6 +167,8 @@ test("offline fallback loads DEMO_PULSE_SUMMARY cleanly", async () => {
   const res = await api.loadPulseData(async () => null);
   assert.equal(res.source, "demo");
   assert.ok(res.data && res.data.playbook && Array.isArray(res.data.recent_series));
+  assert.ok(Array.isArray(res.data.first_board_top15));
+  assert.ok(Array.isArray(res.data.broken_board_top15));
 });
 
 test("decodeLongRows converts columnar rows to objects accurately", () => {
@@ -192,6 +195,24 @@ test("computeCountdownEvents calculates calendar day deltas accurately", () => {
   );
   assert.equal(res[0].calDays, 4);
   assert.equal(res[1].calDays, -2);
+});
+
+test("selectUpcomingEvents backfills up to 6 nearest future events when 14d window is sparse", () => {
+  const { api } = loadAppSandbox();
+  const sparse = [
+    { date: "2026-12-25", calDays: -1 },
+    { date: "2026-12-30", calDays: 4 },
+    { date: "2027-01-12", calDays: 17 },
+    { date: "2027-01-15", calDays: 20 },
+    { date: "2027-01-20", calDays: 25 },
+    { date: "2027-01-25", calDays: 30 },
+    { date: "2027-01-28", calDays: 33 },
+    { date: "2027-02-01", calDays: 37 },
+  ];
+  const picked = api.selectUpcomingEvents(sparse);
+  assert.equal(picked.length, 6);
+  assert.equal(picked[0].calDays, 4);
+  assert.equal(picked[5].calDays, 33);
 });
 
 test("buildPersonalEcoSummary handles watchlist, holdings, and custom groups read-only", () => {
@@ -231,6 +252,83 @@ test("fetchLiveUsMacro gracefully returns null on network error or invalid paylo
   assert.equal(ok.symbols[0].short, "SOX");
 });
 
+test("formatCopyCodes deduplicates and formats comma-separated tickers", () => {
+  const { api } = loadAppSandbox();
+  const out = api.formatCopyCodes([{ code: "2359" }, { code: "6588" }, { code: "2359" }, { code: "" }, { code: " 4174 " }]);
+  assert.equal(out, "2359, 6588, 4174");
+  assert.equal(api.formatCopyCodes([]), "");
+});
+
+test("isTaiwanPremarketWindow matches Mon-Fri 07:00-09:05 TW time accurately", () => {
+  const { api } = loadAppSandbox();
+  // 2026-12-28 Mon 08:30 TW = 2026-12-28T00:30:00Z
+  assert.equal(api.isTaiwanPremarketWindow(new Date("2026-12-28T00:30:00Z")), true);
+  // 2026-12-28 Mon 09:10 TW = 01:10Z -> false
+  assert.equal(api.isTaiwanPremarketWindow(new Date("2026-12-28T01:10:00Z")), false);
+  // 2026-12-26 Sat 08:30 TW = 00:30Z -> false
+  assert.equal(api.isTaiwanPremarketWindow(new Date("2026-12-26T00:30:00Z")), false);
+});
+
+test("buildPremarketBrief selects key 5 US symbols and issues gap caution", () => {
+  const { api } = loadAppSandbox();
+  const us = {
+    symbols: [
+      { short: "SOX", changePct: 2.0 },
+      { short: "TSM", changePct: 1.8 },
+      { short: "NVDA", changePct: 2.5 },
+      { short: "VIX", changePct: -5.0 },
+      { short: "USDTWD", changePct: -0.2 },
+    ],
+  };
+  const stats = { gap_up_15: { black_k_rate: 58.2, fade_1pct_rate: 24.5 } };
+  const brief = api.buildPremarketBrief(us, stats);
+  assert.equal(brief.key5.length, 5);
+  assert.match(brief.caution, /58\.2%/);
+});
+
+test("buildReplaySnapshot switches to earlier date and returns null for latest", () => {
+  const { api } = loadAppSandbox();
+  const sum = {
+    trade_date: "2026-12-24",
+    recent_series: [
+      { d: "2026-12-23", temp: 54.4, temp_ema3: 63.7, stage: "ebb", lu: 37, ld: 55, one_word: 2, div_alert: 0 },
+      { d: "2026-12-24", temp: 65.7, temp_ema3: 64.7, stage: "main_rally", lu: 46, ld: 6, one_word: 5, div_alert: 0 },
+    ],
+  };
+  assert.equal(api.buildReplaySnapshot(sum, "2026-12-24"), null);
+  const snap = api.buildReplaySnapshot(sum, "2026-12-23");
+  assert.equal(snap.isReplay, true);
+  assert.equal(snap.stage, "ebb");
+  assert.equal(snap.temperature, 54.4);
+  assert.equal(snap.temp_ema3, 63.7);
+});
+
+test("resolveRrgLabelPositions prevents vertical label collisions", () => {
+  const { api } = loadAppSandbox();
+  const placed = api.resolveRrgLabelPositions([
+    { name: "A", y: 100 },
+    { name: "B", y: 102 },
+    { name: "C", y: 104 },
+    { name: "D", y: 150 },
+  ], 13);
+  assert.equal(placed[0].labelY, 100);
+  assert.equal(placed[1].labelY, 113);
+  assert.equal(placed[2].labelY, 126);
+  assert.equal(placed[3].labelY, 150);
+});
+
+test("v1.1 UI controls exist for 3-tab board review, copy button, toast, premarket, replay, twins, and RRG filter", () => {
+  for (const id of [
+    "premarketToggleBtn", "premarketBanner", "replayDateSelect", "replayBanner", "replayResetBtn",
+    "boardTabPills", "filterLiquidStreakChk", "copyBoardCodesBtn", "pulseToast",
+    "calibTabPills", "twinsPane", "vipDumpWatchlistBody", "rrgFilterPills",
+  ]) {
+    assert.match(indexHtml, new RegExp(`id="${id}"`), `Missing v1.1 element #${id}`);
+  }
+  assert.match(indexHtml, /依近 5 日資金流入斜率排序|turnover_share_delta_5d/);
+  assert.match(appJs, /execCommand\??\.?\(\s*["']copy["']\s*\)/);
+});
+
 test("daily_pulse.yml workflow contains cron, lock, ref main, sister checkouts, and test gate", () => {
   assert.match(workflowYml, /cron:\s*['"]25 14 \* \* 1-5['"]/);
   assert.match(workflowYml, /group:\s*tw-pulse-data-lock/);
@@ -242,11 +340,17 @@ test("daily_pulse.yml workflow contains cron, lock, ref main, sister checkouts, 
   assert.match(workflowYml, /git pull --rebase --autostash origin main/);
 });
 
-test("governance files, manifest, and pinned requirements are present and valid", () => {
+test("v1.1 version is synced across code, manifest, workflow, and docs", () => {
+  const { api } = loadAppSandbox();
+  assert.equal(api.APP_VERSION, "1.1");
+  assert.match(indexHtml, /v1\.1/);
+  assert.match(manifestJson.name, /v1\.1/);
   assert.equal(manifestJson.short_name, "動能水溫");
+  assert.match(workflowYml, /v1\.1/);
   assert.match(reqTxt, /requests==2\.32\.3/);
-  assert.ok(agentsMd.includes("tw_pulse_*"));
-  assert.ok(memoryMd.includes("v1.0"));
+  assert.ok(agentsMd.includes("tw_pulse_*") && agentsMd.includes("v1.1"));
+  assert.ok(memoryMd.includes("v1.1"));
+  assert.ok(readmeMd.includes("v1.1"));
 });
 
 test("formatNum and formatPct handle nulls without NaN", () => {
