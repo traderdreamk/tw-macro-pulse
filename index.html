@@ -170,26 +170,26 @@
     <!-- Ecosystem Switcher Bar -->
     <div class="border-b border-slate-200/70 dark:border-slate-800/70 bg-slate-100/80 dark:bg-slate-900/70">
       <div class="max-w-7xl mx-auto px-3 sm:px-6 py-1.5 flex items-center justify-between gap-2">
-        <nav aria-label="台股生態系切換" class="flex items-center gap-1.5 min-w-0 overflow-x-auto scroll-thin whitespace-nowrap text-xs">
+        <nav aria-label="台股生態系切換" class="flex items-center gap-1 sm:gap-1.5 min-w-0 overflow-x-auto scroll-thin whitespace-nowrap text-[11px] sm:text-xs">
           <a href="https://traderdreamk.github.io/tw-stock-screener/"
              target="_blank" rel="noopener noreferrer"
-             class="px-2.5 py-1 rounded-full border border-slate-300/70 dark:border-slate-700/80 bg-white/80 dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 font-medium transition shrink-0">
+             class="px-2 sm:px-2.5 py-1 rounded-full border border-slate-300/70 dark:border-slate-700/80 bg-white/80 dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 font-medium transition shrink-0">
             📡 盤後選股
           </a>
           <a href="https://traderdreamk.github.io/tw-backtest-lab/"
              target="_blank" rel="noopener noreferrer"
-             class="px-2.5 py-1 rounded-full border border-slate-300/70 dark:border-slate-700/80 bg-white/80 dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 font-medium transition shrink-0">
+             class="px-2 sm:px-2.5 py-1 rounded-full border border-slate-300/70 dark:border-slate-700/80 bg-white/80 dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 font-medium transition shrink-0">
             🧪 回測實驗室
           </a>
           <span aria-current="page"
-                class="px-2.5 py-1 rounded-full bg-rose-600 text-white font-semibold shadow-sm shrink-0">
-            🌡️ 動能水溫與輪動
+                class="px-2 sm:px-2.5 py-1 rounded-full bg-rose-600 text-white font-semibold shadow-sm shrink-0">
+            <span class="sm:hidden">🌡️ 水溫輪動</span><span class="hidden sm:inline">🌡️ 動能水溫與輪動</span>
           </span>
         </nav>
         <div class="flex items-center gap-2 shrink-0">
           <span id="dataStatusBadge" class="hidden sm:inline-flex text-[11px] font-mono px-2 py-0.5 rounded-full bg-slate-200/80 dark:bg-slate-800 text-slate-600 dark:text-slate-300 whitespace-nowrap">載入中...</span>
           <button id="themeToggleBtn" type="button" aria-label="切換深淺色主題"
-                  class="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-medium bg-white dark:bg-slate-800 border border-slate-300/70 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700 transition whitespace-nowrap">
+                  class="inline-flex items-center gap-1 px-2 sm:px-2.5 py-1 rounded-full text-[11px] sm:text-xs font-medium bg-white dark:bg-slate-800 border border-slate-300/70 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700 transition whitespace-nowrap">
             <span id="themeIcon">☀️ 淺色</span>
           </button>
         </div>

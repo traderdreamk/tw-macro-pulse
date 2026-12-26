@@ -1015,6 +1015,17 @@
       };
     });
 
+    let maxAbsDev = 6.8;
+    for (const sp of sectors) {
+      const rrg = sp[mode];
+      if (!rrg) continue;
+      maxAbsDev = Math.max(maxAbsDev, Math.abs(rrg.x - 100), Math.abs(rrg.y - 100));
+      for (const pt of (rrg.trail || [])) {
+        maxAbsDev = Math.max(maxAbsDev, Math.abs(pt[0] - 100), Math.abs(pt[1] - 100));
+      }
+    }
+    const maxDev = Math.max(8, Math.min(13, Math.ceil(maxAbsDev + 1.2)));
+
     state.charts.rrg = new Chart(cv.getContext("2d"), {
       type: "bubble",
       data: {
@@ -1057,8 +1068,8 @@
           },
         },
         scales: {
-          x: { min: 92, max: 108, title: { display: true, text: "RS-Ratio（相對強弱）", color: c.muted, font: { size: 11 } }, ticks: { color: c.muted, font: { size: 10 } }, grid: { color: c.grid } },
-          y: { min: 92, max: 108, title: { display: true, text: "RS-Momentum（動能變化）", color: c.muted, font: { size: 11 } }, ticks: { color: c.muted, font: { size: 10 } }, grid: { color: c.grid } },
+          x: { min: 100 - maxDev, max: 100 + maxDev, title: { display: true, text: "RS-Ratio（相對強弱）", color: c.muted, font: { size: 11 } }, ticks: { color: c.muted, font: { size: 10 } }, grid: { color: c.grid } },
+          y: { min: 100 - maxDev, max: 100 + maxDev, title: { display: true, text: "RS-Momentum（動能變化）", color: c.muted, font: { size: 11 } }, ticks: { color: c.muted, font: { size: 10 } }, grid: { color: c.grid } },
         },
       },
       plugins: [rrgPlugin],

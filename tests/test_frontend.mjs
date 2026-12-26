@@ -256,3 +256,8 @@ test("formatNum and formatPct handle nulls without NaN", () => {
   assert.equal(api.formatPct(NaN), "—");
   assert.equal(api.formatPct(1.5, 2, true), "+1.50%");
 });
+
+test("renderRrgChart uses dynamic centered axis bounds (100 - maxDev / 100 + maxDev)", () => {
+  assert.match(appJs, /min:\s*100\s*-\s*maxDev,\s*max:\s*100\s*\+\s*maxDev/);
+  assert.doesNotMatch(appJs, /min:\s*92,\s*max:\s*108/);
+});

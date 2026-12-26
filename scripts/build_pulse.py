@@ -1983,6 +1983,16 @@ def build_pulse(
         for _, _, sp in focus_candidates[:3]
     ]
 
+    # 當沖歷史百分位（提前計算供排雷紅燈彙整使用）
+    dt_pctile_latest = percentile_rank(
+        [v for v in dt_ratio_hist if v is not None],
+        latest["dt_ratio"],
+    ) if latest["dt_ratio"] is not None else None
+    dt_high_pctile_latest = percentile_rank(
+        [v for v in dt_high_hist if v is not None],
+        latest["dt_high_pct"],
+    ) if latest["dt_high_pct"] is not None else None
+
     # 彙整所有排雷紅燈警報
     alerts: list[dict[str, str]] = []
     if latest["div_alert"]:
@@ -1993,6 +2003,10 @@ def build_pulse(
         alerts.append({"level": "warning", "title": "昨日漲停悶殺率偏高", "detail": f"昨日鎖漲停股今日開高走低跌 ≥3% 達 {latest['prev_lu_stifle_rate']:.1f}%，慎防追高接刀。"})
     if latest["lock_rate"] is not None and latest["lock_rate"] < 60.0 and (latest["lu"] + latest["broken"]) >= 10:
         alerts.append({"level": "warning", "title": "盤中封板率轉弱", "detail": f"今日鎖板率僅 {latest['lock_rate']:.1f}%（炸板 {latest['broken']} 檔），隔日追價風險高。"})
+    if dt_high_pctile_latest is not None and dt_high_pctile_latest >= 85.0:
+        alerts.append({"level": "warning", "title": "當沖過熱警戒", "detail": f"高當沖（≥50%）家數佔比達 {latest['dt_high_pct']:.1f}%（歷史第 {dt_high_pctile_latest:.1f} 百分位），盤中假突破洗盤風險升溫。"})
+    if mainline["mode"] == "fan":
+        alerts.append({"level": "warning", "title": "電風扇快速輪動", "detail": f"前 3 大產業集中度僅 {mainline['top3_share_pct']:.1f}%（HHI {mainline['hhi']:.0f}），資金分散輪動、嚴控追高。"})
     for ev in near_3td_alerts[:3]:
         alerts.append({"level": "info", "title": f"近 3 交易日事件：{ev['title']}", "detail": f"{ev['date']}（剩 {ev['trading_days']} 交易日）— {ev['note']}"})
 
@@ -2025,16 +2039,6 @@ def build_pulse(
     else:
         latest_streak_leaders.sort(key=lambda x: (-x["turnover_yi"], -x["pct"]))
         streak_leaders_out = latest_streak_leaders[:8]
-
-    # 當沖歷史百分位
-    dt_pctile_latest = percentile_rank(
-        [v for v in dt_ratio_hist if v is not None],
-        latest["dt_ratio"],
-    ) if latest["dt_ratio"] is not None else None
-    dt_high_pctile_latest = percentile_rank(
-        [v for v in dt_high_hist if v is not None],
-        latest["dt_high_pct"],
-    ) if latest["dt_high_pct"] is not None else None
 
     # 準備近 120 日精簡序列（首頁必讀）
     tail_120 = daily_records[-120:]
