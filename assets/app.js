@@ -1,8 +1,8 @@
-/* 台股動能水溫與資金輪動戰情室 — 前端主程式 (v2.1) */
+/* 台股動能水溫與資金輪動戰情室 — 前端主程式 (v2.2) */
 (function () {
   "use strict";
 
-  const APP_VERSION = "2.1";
+  const APP_VERSION = "2.2";
   const LOW_SAMPLE_THRESHOLD = 15;
   const MAINT_REGIME_CHANGE_DATE = "2026-11-24";
   const SCREENER_BASE = "https://traderdreamk.github.io/tw-stock-screener/";
@@ -847,6 +847,94 @@
     sel.value = state.replayDate || state.summary.trade_date;
   }
 
+  /* ---------------- v2.2 2027 四階倉位紅綠燈 ---------------- */
+  const POSITION_GUIDE_META = {
+    full: {
+      badgeCls: "bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 border border-emerald-500/40",
+      cardCls: "border-emerald-500/40 bg-emerald-50/50 dark:bg-emerald-950/20",
+      pctCls: "text-emerald-700 dark:text-emerald-300",
+    },
+    half: {
+      badgeCls: "bg-amber-500/20 text-amber-700 dark:text-amber-300 border border-amber-500/40",
+      cardCls: "border-amber-500/40 bg-amber-50/50 dark:bg-amber-950/20",
+      pctCls: "text-amber-700 dark:text-amber-300",
+    },
+    probe: {
+      badgeCls: "bg-orange-500/20 text-orange-700 dark:text-orange-300 border border-orange-500/40",
+      cardCls: "border-orange-500/40 bg-orange-50/50 dark:bg-orange-950/20",
+      pctCls: "text-orange-700 dark:text-orange-300",
+    },
+    stop: {
+      badgeCls: "bg-rose-500/20 text-rose-700 dark:text-rose-300 border border-rose-500/40",
+      cardCls: "border-rose-500/40 bg-rose-50/50 dark:bg-rose-950/20",
+      pctCls: "text-rose-700 dark:text-rose-300",
+    },
+  };
+
+  function formatPositionGuideView(pg, latest) {
+    if (!pg || typeof pg !== "object") {
+      return {
+        tier: "probe",
+        label: "🟠 慢熊假反彈警戒",
+        pctLabel: "0%～20%",
+        slotsText: "0～1 檔",
+        reason: "尚未載入倉位紅綠燈資料，暫採保守偵察。",
+        metaText: "TAIEX vs 20MA / 60MA · 20MA寬度 —",
+        overrideActive: false,
+        overrideNote: "",
+        style: POSITION_GUIDE_META.probe,
+      };
+    }
+    const tier = POSITION_GUIDE_META[pg.tier] ? pg.tier : "probe";
+    const style = POSITION_GUIDE_META[tier];
+    const slotsVal = pg.max_slots;
+    const slotsText = slotsVal === 0 ? "0 檔" : (tier === "half" ? `2～${slotsVal} 檔` : (tier === "probe" ? `0～${slotsVal} 檔` : `最多 ${slotsVal} 檔`));
+    const m20 = pg.taiex_vs_ma20 != null ? `${formatPct(pg.taiex_vs_ma20, 2, true)}` : "—";
+    const m60 = pg.taiex_vs_ma60 != null ? `${formatPct(pg.taiex_vs_ma60, 2, true)}` : "—";
+    const pm20 = latest?.pct_ma20 != null ? `${formatNum(latest.pct_ma20, 1)}%` : "—";
+    const overrideActive = Boolean(pg.capitulation_override);
+    return {
+      tier,
+      label: pg.label || "—",
+      pctLabel: pg.pct_label || "—",
+      slotsText,
+      reason: pg.reason || "—",
+      metaText: `TAIEX vs 20MA ${m20} · vs 60MA ${m60} · 20MA寬度 ${pm20}`,
+      overrideActive,
+      overrideNote: overrideActive ? (pg.override_note || "⚡ 極端斷頭反核觸發：可破格解鎖 40%～60%（2～3 檔）搶 V 轉") : "",
+      style,
+    };
+  }
+
+  function renderPositionGuide() {
+    const card = document.getElementById("positionGuideCard");
+    if (!card) return;
+    const s = state.summary || {};
+    const view = formatPositionGuideView(s.position_guide, s.latest);
+    card.className = `rounded-xl border p-3.5 space-y-2 ${view.style.cardCls}`;
+    const badgeEl = document.getElementById("posGuideBadge");
+    if (badgeEl) {
+      badgeEl.textContent = view.label;
+      badgeEl.className = `px-2.5 py-0.5 rounded-full text-xs font-bold ${view.style.badgeCls}`;
+    }
+    const pctEl = document.getElementById("posGuidePct");
+    if (pctEl) {
+      pctEl.textContent = view.pctLabel;
+      pctEl.className = `text-lg sm:text-xl font-bold font-mono tabular-nums tracking-tight ${view.style.pctCls}`;
+    }
+    const slotsEl = document.getElementById("posGuideSlots");
+    if (slotsEl) slotsEl.textContent = view.slotsText;
+    const metaEl = document.getElementById("posGuideMeta");
+    if (metaEl) metaEl.textContent = view.metaText;
+    const reasonEl = document.getElementById("posGuideReason");
+    if (reasonEl) reasonEl.textContent = view.reason;
+    const ovEl = document.getElementById("posGuideOverrideBar");
+    if (ovEl) {
+      ovEl.classList.toggle("hidden", !view.overrideActive);
+      ovEl.textContent = view.overrideNote;
+    }
+  }
+
   function renderPlaybook() {
     const s = state.summary;
     const replay = buildReplaySnapshot(s, state.replayDate);
@@ -898,6 +986,7 @@
     if (marker) marker.style.left = `calc(${Math.max(0, Math.min(100, Number(viewEma ?? 0)))}% - 2px)`;
     const advEl = document.getElementById("playbookAdviceText");
     if (advEl) advEl.textContent = replay ? replay.action_advice : (pb.action_advice || pb.stage_desc || "—");
+    renderPositionGuide();
 
     const top3El = document.getElementById("top3FocusContainer");
     if (top3El) {
@@ -2165,7 +2254,7 @@
         el.classList.remove("hidden");
         const bufTxt = mr.buffer_to_call_pp != null ? `距追繳門檻緩衝 ${formatNum(mr.buffer_to_call_pp, 2, true)}pp` : "";
         const anomTxt = (mr.anomaly_count ?? 0) > 0 ? `⚠️ 異常尖刺 ${mr.anomaly_count} 筆` : "✅ 除權息跳變防呆 0 異常";
-        el.innerHTML = `⚖️ <strong>法定整戶追繳新制（${escHtml(mr.change_date || MAINT_REGIME_CHANGE_DATE)} 起 130% → 120%）</strong>：上市 <strong>${formatPct(mr.latest_twse, 2, false)}</strong> · 上櫃 <strong>${formatPct(mr.latest_otc, 2, false)}</strong> · ${escHtml(bufTxt)} · ${escHtml(anomTxt)}`;
+        el.innerHTML = `⚖️ <strong>法定整戶追繳新制（${escHtml(mr.change_date || MAINT_REGIME_CHANGE_DATE)} 起 130% → 120%）</strong>：上市 <strong>${formatPct(mr.latest_twse, 2, false)}</strong> · 上櫃 <strong>${formatPct(mr.latest_otc, 2, false)}</strong> · ${escHtml(bufTxt)} · <strong>2027 實盤斷頭極端區 130%～138%</strong>（舊制 140%～148%） · ${escHtml(anomTxt)}`;
       } else {
         el.classList.add("hidden");
       }
@@ -2278,8 +2367,19 @@
           const { ctx, chartArea, scales } = chart;
           if (!chartArea || !scales.y) return;
           ctx.save();
-          // 140% / 166% 實戰參考帶
-          for (const [val, txt, col] of [[140, "140% 斷頭抄底警戒帶", c.down], [166, "166% 偏熱警戒", c.up]]) {
+          // v2.2: 2027 新制實盤斷頭極端參考帶（130%～138%，對應舊制 140%～148%）
+          const py138 = scales.y.getPixelForValue(138);
+          const py130b = scales.y.getPixelForValue(130);
+          if (py130b >= chartArea.top && py138 <= chartArea.bottom) {
+            const topY = Math.max(chartArea.top, py138);
+            const botY = Math.min(chartArea.bottom, py130b);
+            ctx.fillStyle = isDark() ? "rgba(16, 185, 129, 0.10)" : "rgba(16, 185, 129, 0.12)";
+            ctx.fillRect(chartArea.left, topY, chartArea.right - chartArea.left, Math.max(0, botY - topY));
+          }
+          for (const [val, txt, col] of [
+            [138, "130%～138% 2027新制斷頭極端區（舊制140%～148%）", c.down],
+            [166, "166% 偏熱警戒", c.up],
+          ]) {
             const py = scales.y.getPixelForValue(val);
             if (py < chartArea.top || py > chartArea.bottom) continue;
             ctx.strokeStyle = col;
@@ -2628,6 +2728,7 @@
     buildReplaySnapshot, resolveRrgLabelPositions, softClipSeries,
     fundamentalBadgeHtml, noticeDisposalBadgeHtml, lowSampleBadgeHtml,
     mapTempState3, classifyUsScenario2d, evaluatePremarketBleedWarning, evaluateDataFreshness,
+    POSITION_GUIDE_META, formatPositionGuideView,
     parseUrlDeepLink, loadPulseData, decodeLongRows, fetchLiveUsMacro,
     _getState: () => state,
   };

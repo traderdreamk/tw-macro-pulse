@@ -1,4 +1,4 @@
-name: 每日盤後動能水溫更新 (Daily Pulse Sync v2.1)
+name: 每日盤後動能水溫更新 (Daily Pulse Sync v2.2)
 
 on:
   schedule:
@@ -134,7 +134,7 @@ jobs:
         if: steps.gate.outputs.should_run == 'true'
         run: python scripts/backfill_macro.py --daily-incremental --lab-dir _ext/lab
 
-      - name: 計算動能水溫 v2.1、微結構、純14雙級VIP、官方注意處置與35產業/25次題材RRG
+      - name: 計算動能水溫 v2.2、微結構、純14雙級VIP、官方注意處置與35產業/25次題材RRG
         if: steps.gate.outputs.should_run == 'true'
         run: python scripts/build_pulse.py --lab-dir _ext/lab --screener-dir _ext/screener --fund-dir _ext/fund
 
@@ -178,7 +178,7 @@ jobs:
           if git diff --staged --quiet; then
             echo "今日無新資料變更"
           else
-            git commit -m "data: 每日盤後更新動能水溫 v2.1、維持率、純14雙級VIP與注意處置"
+            git commit -m "data: 每日盤後更新動能水溫 v2.2、維持率、純14雙級VIP與注意處置"
             for i in 1 2 3; do
               git pull --rebase --autostash origin main
               git push && exit 0

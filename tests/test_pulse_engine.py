@@ -864,7 +864,9 @@ class TestEndToEndSyntheticBuild(unittest.TestCase):
             self.assertIn("bear_override", long_obj["cols"])
             self.assertIn("broken_repair_rate", long_obj["cols"])
             self.assertIn("ld_antinuke_rate", long_obj["cols"])
-            self.assertEqual(api["schema_version"], "2.1")
+            self.assertEqual(api["schema_version"], "2.2")
+            self.assertIn("position_guide", api)
+            self.assertIn("position_guide", summary)
             self.assertIn("margin_maint_ratio", api)
             self.assertIn("high_board_nuke", api)
             self.assertIn("loss_bleed_turnaround", api)
@@ -1178,27 +1180,33 @@ class TestRealBuiltDataIfPresent(unittest.TestCase):
         self.assertGreaterEqual(s["macro"]["coverage"]["fields"]["retailEqRatio"]["valid_days"], 500)
         self.assertTrue(s["macro"]["coverage"]["fields"]["twseMaintRatio"]["pctile_ready"])
 
-        # v2.1 schema checks
-        self.assertEqual(s["schema_version"], "2.1")
+        # v2.2 schema checks
+        self.assertEqual(s["schema_version"], "2.2")
+        self.assertIn("position_guide", s)
+        for pgk in ("tier", "label", "pct_label", "max_slots", "reason", "taiex_vs_ma20", "taiex_vs_ma60", "br_5d", "capitulation_override", "override_note"):
+            self.assertIn(pgk, s["position_guide"])
+        self.assertIn(s["position_guide"]["tier"], ("full", "half", "probe", "stop"))
         self.assertEqual(s["macro"]["us_cond_matrix"]["alignment_mode"], "cumulative_holiday_window")
         self.assertEqual(len(s["macro"]["us_cond_matrix"]["temp_x_us_matrix"]["cells"]), 12)
         self.assertEqual(s["macro"]["maint_regime"]["change_date"], "2026-11-24")
+        self.assertEqual(s["macro"]["maint_regime"]["capitulation_low_pct"], 130.0)
+        self.assertEqual(s["macro"]["maint_regime"]["capitulation_high_pct"], 138.0)
         self.assertEqual(s["macro"]["maint_regime"]["anomaly_count"], 0)
         self.assertIn("loss_bleed_turnaround", s["microstructure"])
         self.assertIn("today_high_board_watch", s["microstructure"]["high_board_nuke"])
         self.assertIn("futures_slopes", s["macro"])
 
-        # API v2.1 + backward compat checks
+        # API v2.2 + backward compat checks
         for key in (
             "schema_version", "trade_date", "temperature", "stage", "sentiment",
             "breadth", "vip", "mainline", "top3_focus_sectors",
             "temp_ema3", "bear_override", "effective_max_streak", "max_streak_raw",
             "rrg_improving_top3", "historical_twins_summary",
             "margin_maint_ratio", "high_board_nuke", "loss_bleed_turnaround", "futures_slopes",
-            "top3_subthemes", "us_overnight_hint", "sbl_streak",
+            "top3_subthemes", "us_overnight_hint", "sbl_streak", "position_guide",
         ):
             self.assertIn(key, a)
-        self.assertEqual(a["schema_version"], "2.1")
+        self.assertEqual(a["schema_version"], "2.2")
         self.assertFalse(math.isnan(a["temperature"]))
 
         # Verify pure-14 dump_watchlist excludes HQ-only giants 2330/2382/6669 and includes v2.1 dual-tier fields
@@ -1234,6 +1242,70 @@ class TestRealBuiltDataIfPresent(unittest.TestCase):
         for b in s["broken_board_top15"]:
             if (b.get("smart_net_yi") or 0.0) <= -0.5:
                 self.assertNotEqual(b.get("absorb_tag"), "absorb")
+
+
+class TestV22PositionGuide(unittest.TestCase):
+    def test_stop_tier_ice_and_below_ma60_ebb_low_breadth(self):
+        r_ice = bp.compute_position_guide(28000, 27800, 27000, 50.0, "ice", 30.0, 150.0)
+        self.assertEqual(r_ice["tier"], "stop")
+        self.assertEqual(r_ice["pct_label"], "0%")
+        self.assertEqual(r_ice["max_slots"], 0)
+        self.assertFalse(r_ice["capitulation_override"])
+
+        r_ebb = bp.compute_position_guide(20000, 20500, 21000, 31.2, "ebb", 28.0, 145.0)
+        self.assertEqual(r_ebb["tier"], "stop")
+        self.assertEqual(r_ebb["pct_label"], "0%")
+        self.assertEqual(r_ebb["max_slots"], 0)
+        self.assertLess(r_ebb["taiex_vs_ma60"], 0)
+
+    def test_full_tier_normal_and_climax_control(self):
+        r_full = bp.compute_position_guide(28500, 28000, 27500, 55.0, "main_rally", 52.0, 156.0)
+        self.assertEqual(r_full["tier"], "full")
+        self.assertEqual(r_full["pct_label"], "100%")
+        self.assertEqual(r_full["max_slots"], 5)
+        self.assertGreater(r_full["taiex_vs_ma60"], 0)
+
+        r_climax = bp.compute_position_guide(29200, 28500, 27800, 62.0, "climax", 48.0, 168.0)
+        self.assertEqual(r_climax["tier"], "full")
+        self.assertEqual(r_climax["pct_label"], "80%（高潮控倉）")
+        self.assertEqual(r_climax["max_slots"], 4)
+        self.assertIn("不追高", r_climax["reason"])
+
+    def test_half_tier_below_ma60_above_ma20_breadth_ge_50(self):
+        r_ok = bp.compute_position_guide(21500, 21000, 22000, 52.5, "startup", 42.0, 146.0)
+        self.assertEqual(r_ok["tier"], "half")
+        self.assertEqual(r_ok["pct_label"], "40%～60%")
+        self.assertEqual(r_ok["max_slots"], 3)
+        self.assertIn("未潰散", r_ok["reason"])
+
+        r_weak_br = bp.compute_position_guide(21500, 21000, 22000, 52.5, "startup", 34.0, 146.0)
+        self.assertEqual(r_weak_br["tier"], "half")
+        self.assertIn("<38%", r_weak_br["reason"])
+
+    def test_probe_tier_slow_bear_dead_cat_warning(self):
+        r_probe = bp.compute_position_guide(16000, 15900, 16800, 39.0, "startup", 36.0, 142.0)
+        self.assertEqual(r_probe["tier"], "probe")
+        self.assertEqual(r_probe["pct_label"], "0%～20%")
+        self.assertEqual(r_probe["max_slots"], 1)
+        self.assertIn("2022 慢熊假反彈高危區", r_probe["reason"])
+        self.assertIn("0～1 檔", r_probe["reason"])
+
+    def test_capitulation_override_under_120_new_regime(self):
+        # all_maint_ratio < 138% + startup -> True
+        r_start = bp.compute_position_guide(19000, 19500, 21000, 28.0, "startup", 44.0, 134.5, ld_antinuke_rate=30.0)
+        self.assertTrue(r_start["capitulation_override"])
+        self.assertIn("極端斷頭反核觸發", r_start["override_note"])
+
+        # all_maint_ratio < 138% + ld_antinuke_rate >= 45% even in ice -> True
+        r_anti = bp.compute_position_guide(18800, 19500, 21000, 18.0, "ice", 40.0, 136.0, ld_antinuke_rate=48.0)
+        self.assertEqual(r_anti["tier"], "stop")
+        self.assertTrue(r_anti["capitulation_override"])
+        self.assertIn("40%～60%", r_anti["override_note"])
+
+        # all_maint_ratio >= 138% -> False even with startup and high antinuke
+        r_high = bp.compute_position_guide(19000, 19500, 21000, 28.0, "startup", 44.0, 138.0, ld_antinuke_rate=60.0)
+        self.assertFalse(r_high["capitulation_override"])
+        self.assertEqual(r_high["override_note"], "")
 
 
 if __name__ == "__main__":

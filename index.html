@@ -26,7 +26,7 @@
       if (meta) meta.setAttribute('content', mode === 'light' ? 'light' : 'dark');
     })();
   </script>
-  <title>台股動能水溫與資金輪動戰情室 v2.1｜tw-macro-pulse</title>
+  <title>台股動能水溫與資金輪動戰情室 v2.2｜tw-macro-pulse</title>
   <meta name="theme-color" content="#050914" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
@@ -200,7 +200,7 @@
         <div class="min-w-0">
           <h1 class="text-sm sm:text-base font-bold tracking-tight truncate">
             台股動能水溫與資金輪動戰情室
-            <span class="ml-1 text-[11px] font-mono font-semibold px-1.5 py-0.5 rounded bg-rose-500/15 text-rose-600 dark:text-rose-300">v2.1</span>
+            <span class="ml-1 text-[11px] font-mono font-semibold px-1.5 py-0.5 rounded bg-rose-500/15 text-rose-600 dark:text-rose-300">v2.2</span>
           </h1>
           <div class="flex flex-wrap items-center gap-1.5 mt-0.5 min-w-0">
             <span id="freshnessBadge" title="資料基準交易日與鮮度檢查" class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] sm:text-[11px] font-mono font-semibold bg-slate-200/80 dark:bg-slate-800 text-slate-600 dark:text-slate-300 whitespace-nowrap shrink-0">
@@ -295,6 +295,23 @@
           </div>
           <div id="top3FocusContainer" class="space-y-2"></div>
         </div>
+      </div>
+
+      <!-- v2.2: 2027 四階倉位紅綠燈（依 8 年實證 ＋ 120% 新制斷頭區校準） -->
+      <div id="positionGuideCard" class="rounded-xl border border-slate-200/90 dark:border-slate-800 bg-slate-50/90 dark:bg-slate-900/75 p-3.5 space-y-2" aria-label="2027 四階倉位紅綠燈">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="flex flex-wrap items-center gap-2">
+            <span class="text-xs font-bold text-slate-600 dark:text-slate-300">🚦 2027 四階倉位紅綠燈</span>
+            <span id="posGuideBadge" class="px-2.5 py-0.5 rounded-full text-xs font-bold bg-slate-200 dark:bg-slate-800">計算中</span>
+            <span id="posGuidePct" class="text-lg sm:text-xl font-bold font-mono tabular-nums tracking-tight">—</span>
+            <span id="posGuideSlots" class="text-xs font-mono px-2 py-0.5 rounded bg-white dark:bg-slate-800 border border-slate-200/80 dark:border-slate-700 text-slate-700 dark:text-slate-200">— 檔</span>
+          </div>
+          <div id="posGuideMeta" class="text-[11px] font-mono text-slate-500 dark:text-slate-400">
+            TAIEX vs 20MA / 60MA · 20MA寬度 —
+          </div>
+        </div>
+        <p id="posGuideReason" class="text-xs sm:text-sm text-slate-700 dark:text-slate-200 leading-relaxed">—</p>
+        <div id="posGuideOverrideBar" class="hidden rounded-lg px-3 py-1.5 text-xs font-bold bg-amber-500/20 border border-amber-500/45 text-amber-800 dark:text-amber-200"></div>
       </div>
 
       <div id="playbookAlertsWrap" class="space-y-2"></div>
@@ -665,7 +682,7 @@
         <div class="flex flex-wrap items-center justify-between gap-2">
           <div>
             <h3 class="text-sm font-bold">籌碼、期權與融資維持率儀表板</h3>
-            <p id="macroCoverageNote" class="text-[11px] text-slate-500 dark:text-slate-400">樣本不足 60 個交易日之欄位不顯示多年度百分位，絕不造假補零；2026/11/24 起法定整戶追繳門檻已自 130% 調降至 120%</p>
+            <p id="macroCoverageNote" class="text-[11px] text-slate-500 dark:text-slate-400">樣本不足 60 個交易日之欄位不顯示多年度百分位，絕不造假補零；2026/11/24 法定追繳線調降至 120% → 2027 實盤斷頭極端區對應下移至 <strong>130%～138%</strong>（舊制為 140%～148%）</p>
           </div>
           <div id="macroModePills" class="inline-flex rounded-lg bg-slate-200/80 dark:bg-slate-800 p-0.5 gap-0.5 text-xs overflow-x-auto max-w-full whitespace-nowrap">
             <button type="button" data-mmode="inst" class="mmode-btn px-2.5 py-1 rounded-md font-semibold transition">法人與融資</button>
@@ -724,13 +741,14 @@
     </section>
 
     <footer class="pulse-card rounded-2xl px-4 py-3 text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-      <strong class="text-slate-700 dark:text-slate-300">誠實量化與風險聲明（v2.1）：</strong>
+      <strong class="text-slate-700 dark:text-slate-300">誠實量化與風險聲明（v2.2）：</strong>
       本站為個人自用純靜態台股量化工具，僅提供歷史統計與盤後籌碼輪動觀察，不構成任何投資建議。
+      v2.2 新增 2027 四階倉位紅綠燈（依 8 年實證校準）；
       美股連假已改採台股休市期間美股多日幾何累計報酬並剔除美股休市零 K 棒雜訊；凡條件勝率樣本數 n &lt; 15 一律灰字降級並標註「低樣本參考」；
       VIP 分點全面採純隔日沖經典 14 家口徑並以「籌碼佔比% × 封板壓力」雙級分層（總公司 5 家僅列參考）；
       期貨斜率標記每月第三個週三結算換約日並提供小台＋0.2×微台綜合散戶當量；
       25 條細分次題材屬編輯參考分類（非交易所官方分類）；
-      期權、維持率與借券不足 60 日絕不偽造多年度百分位（微台起日 2024-07-29，2026/11/24 起法定整戶維持率追繳門檻由 130% 調降至 120%）。
+      期權、維持率與借券不足 60 日絕不偽造多年度百分位（微台起日 2024-07-29，2026/11/24 起法定整戶維持率追繳門檻由 130% 調降至 120%，2027 實盤斷頭極端區對應下移至 130%～138%，舊制為 140%～148%）。
     </footer>
   </main>
 

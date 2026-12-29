@@ -1,4 +1,4 @@
-/* tw-macro-pulse v2.1 — 離線示範資料包 */
+/* tw-macro-pulse v2.2 — 離線示範資料包 */
 (function (root) {
   "use strict";
   const dates = [];
@@ -33,8 +33,20 @@
   }));
   const latest = recent[recent.length - 1];
   root.DEMO_PULSE_SUMMARY = {
-    version: "2.1", schema_version: "2.1", is_demo: true, generated_at: "2026-12-28T22:25:00+08:00",
+    version: "2.2", schema_version: "2.2", is_demo: true, generated_at: "2026-12-29T22:25:00+08:00",
     trade_date: latest.d, span_years: 6.3, history_days: recent.length, history_range: [recent[0].d, latest.d],
+    position_guide: {
+      tier: "full",
+      label: "🟢 全速進攻",
+      pct_label: "100%",
+      max_slots: 5,
+      reason: "示範資料：大盤站上季線、20MA 寬度 ≥ 45% 且非冰點/退潮，可滿倉順勢進攻（最多 5 檔）。",
+      taiex_vs_ma20: 1.01,
+      taiex_vs_ma60: 2.35,
+      br_5d: 50.0,
+      capitulation_override: false,
+      override_note: "",
+    },
     playbook: {
       temperature: 61.5, temp_ema3: 59.8, temp_delta_5d: 4.8, temp_ema3_delta_5d: 3.2,
       stage: "startup", stage_label: "🌱 啟動", stage_short: "啟動", bear_override: false,
@@ -55,7 +67,7 @@
       alerts: [], vol_label: "健康量能", lab_regime: "bull", lab_regime_zh: "多頭", lab_span_years: 6.3,
     },
     latest: {
-      ...latest, taiex_pct: 0.85, taiex_ma20: latest.taiex - 300, taiex_vs_ma20_pct: 1.01, otc_pct: 0.62, otc_idx_ma20: +(latest.otc - 2.1).toFixed(2),
+      ...latest, taiex_pct: 0.85, taiex_ma20: latest.taiex - 300, taiex_ma60: latest.taiex - 680, taiex_vs_ma20_pct: 1.01, taiex_vs_ma60_pct: 2.35, otc_pct: 0.62, otc_idx_ma20: +(latest.otc - 2.1).toFixed(2),
       twse_turnover_yi: 4250, one_word_ratio: 12.5, promo_1to2_hit: 4, promo_1to2_base: 16, promo_2to3_rate: 25.0, promo_3plus_rate: 33.3, prev_lu_n: 26,
       prev_broken_n: 12, broken_repair_rate: 50.0, broken_repair_ret: 0.85, prev_ld_n: 4, ld_antinuke_rate: 50.0, ld_antinuke_ret: -0.4,
       pct_ma5: 56.0, pct_ma60: 51.0, twse_ma5: 57.0, twse_ma60: 52.0, otc_ma5: 54.0, otc_ma60: 49.0,
@@ -157,7 +169,7 @@
     data_quality: { index_source: "demo", corp_actions_events: 0, vip_days: 15, macro_days: 15, sectors_count: 3, subthemes_count: 2, maint_ratio_days: 120, tmf_launch_date: "2024-07-29" },
   };
   root.DEMO_PULSE_LONG = {
-    version: "2.1", days_count: recent.length, date_range: [recent[0].d, latest.d],
+    version: "2.2", days_count: recent.length, date_range: [recent[0].d, latest.d],
     cols: ["d", "taiex", "otc", "temp", "temp_ema3", "stage", "bear_override", "lu", "ld", "broken", "lock_rate", "prev_lu_open_prem", "prev_lu_close_ret", "prev_lu_win_rate", "prev_lu_stifle_rate", "max_streak", "max_streak_raw", "pct_ma20", "pct_ma5", "twse_ma20", "otc_ma20", "adl_all", "nh60", "nl60", "turnover_yi", "vol_ratio_20d", "dt_ratio", "div_alert", "inst_tot_yi", "inst_f_yi", "inst_t_yi", "margin_lots_chg", "broken_repair_rate", "ld_antinuke_rate"],
     rows: recent.map((r) => [r.d, r.taiex, r.otc, r.temp, r.temp_ema3, r.stage, r.bear_override, r.lu, r.ld, r.broken, r.lock_rate, r.prev_lu_open_prem, r.prev_lu_close_ret, r.prev_lu_win_rate, r.prev_lu_stifle_rate, r.max_streak, r.max_streak_raw, r.pct_ma20, r.pct_ma5, r.twse_ma20, r.otc_ma20, r.adl_all, r.nh60, r.nl60, r.turnover_yi, r.vol_ratio_20d, r.dt_ratio, r.div_alert, r.inst_tot_yi, r.inst_f_yi, r.inst_t_yi, r.margin_lots_chg, r.br_rep, r.ld_anti]),
   };

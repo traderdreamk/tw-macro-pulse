@@ -231,11 +231,12 @@ test("softClipSeries clips outliers, preserves raw marks, and keeps nulls", () =
   assert.equal(out.marks[1].dir, "neg");
 });
 
-test("offline fallback loads DEMO_PULSE_SUMMARY v2.1 cleanly", async () => {
+test("offline fallback loads DEMO_PULSE_SUMMARY v2.2 cleanly", async () => {
   const { api } = loadAppSandbox();
   const res = await api.loadPulseData(async () => null);
   assert.equal(res.source, "demo");
-  assert.equal(res.data.schema_version, "2.1");
+  assert.equal(res.data.schema_version, "2.2");
+  assert.ok(res.data.position_guide && res.data.position_guide.tier);
   assert.ok(Array.isArray(res.data.subthemes));
   assert.ok(res.data.microstructure && res.data.microstructure.high_board_nuke);
   assert.ok(res.data.microstructure.loss_bleed_turnaround);
@@ -417,10 +418,11 @@ test("resolveRrgLabelPositions performs 2D collision detection and right-edge fl
   assert.ok(byName.get("生技").labelX < 410);
 });
 
-test("v2.1 UI controls exist across all modules", () => {
+test("v2.2 UI controls exist across all modules", () => {
   for (const id of [
     "freshnessBadge", "freshnessDot", "freshnessText",
     "premarketToggleBtn", "premarketBanner", "premarketFreshnessAlert", "premarketBleedAlert",
+    "positionGuideCard", "posGuideBadge", "posGuidePct", "posGuideSlots", "posGuideReason", "posGuideMeta", "posGuideOverrideBar",
     "replayDateSelect", "replayBanner", "replayResetBtn",
     "sentimentScaleBtn", "breadthScaleBtn", "microstructureGrid", "bearSplitBox",
     "boardTabPills", "filterLiquidStreakChk", "copyBoardCodesBtn", "pulseToast",
@@ -428,7 +430,7 @@ test("v2.1 UI controls exist across all modules", () => {
     "rrgScopePills", "subthemesEditorialNote", "rrgFilterPills",
     "usCondMatrixBox", "sblSummaryBar", "macroSlopeNote", "macroModePills",
   ]) {
-    assert.match(indexHtml, new RegExp(`id="${id}"`), `Missing v2.1 element #${id}`);
+    assert.match(indexHtml, new RegExp(`id="${id}"`), `Missing v2.2 element #${id}`);
   }
   assert.match(indexHtml, /data-mmode="maint"/);
   assert.match(indexHtml, /data-rscope="subthemes"/);
@@ -437,7 +439,7 @@ test("v2.1 UI controls exist across all modules", () => {
   assert.match(appJs, /execCommand\??\.?\(\s*["']copy["']\s*\)/);
 });
 
-test("daily_pulse.yml v2.1 enforces 3 sister checkouts, holiday skip, <370KB / <50KB and mtime=0 CI guard", () => {
+test("daily_pulse.yml v2.2 enforces 3 sister checkouts, holiday skip, <370KB / <50KB and mtime=0 CI guard", () => {
   assert.match(workflowYml, /cron:\s*['"]25 14 \* \* 1-5['"]/);
   assert.match(workflowYml, /group:\s*tw-pulse-data-lock/);
   assert.match(workflowYml, /ref:\s*main/);
@@ -455,7 +457,7 @@ test("daily_pulse.yml v2.1 enforces 3 sister checkouts, holiday skip, <370KB / <
   assert.match(workflowYml, /git pull --rebase --autostash origin main/);
 });
 
-test("backfill_macro.yml v2.1 enforces 6h cron, shared lock, auto-brake, <370KB and mtime=0 guard", () => {
+test("backfill_macro.yml v2.2 enforces 6h cron, shared lock, auto-brake, <370KB and mtime=0 guard", () => {
   assert.match(backfillYml, /cron:\s*['"]40 \*\/6 \* \* \*['"]/);
   assert.match(backfillYml, /group:\s*tw-pulse-data-lock/);
   assert.match(backfillYml, /timeout-minutes:\s*25/);
@@ -466,18 +468,18 @@ test("backfill_macro.yml v2.1 enforces 6h cron, shared lock, auto-brake, <370KB 
   assert.match(backfillYml, /mtime == 0/);
 });
 
-test("v2.1 version is synced across code, manifest, workflows, and docs", () => {
+test("v2.2 version is synced across code, manifest, workflows, and docs", () => {
   const { api } = loadAppSandbox();
-  assert.equal(api.APP_VERSION, "2.1");
-  assert.match(indexHtml, /v2\.1/);
-  assert.match(manifestJson.name, /v2\.1/);
+  assert.equal(api.APP_VERSION, "2.2");
+  assert.match(indexHtml, /v2\.2/);
+  assert.match(manifestJson.name, /v2\.2/);
   assert.equal(manifestJson.short_name, "動能水溫");
-  assert.match(workflowYml, /v2\.1/);
-  assert.match(backfillYml, /v2\.1/);
+  assert.match(workflowYml, /v2\.2/);
+  assert.match(backfillYml, /v2\.2/);
   assert.match(reqTxt, /requests==2\.32\.3/);
-  assert.ok(agentsMd.includes("tw_pulse_*") && agentsMd.includes("v2.1"));
-  assert.ok(memoryMd.includes("v2.1"));
-  assert.ok(readmeMd.includes("v2.1"));
+  assert.ok(agentsMd.includes("tw_pulse_*") && agentsMd.includes("v2.2"));
+  assert.ok(memoryMd.includes("v2.2"));
+  assert.ok(readmeMd.includes("v2.2"));
 });
 
 test("formatNum and formatPct handle nulls without NaN", () => {
@@ -599,5 +601,67 @@ test("macro charts include 2026/11/24 130%->120% step line, settlement markers, 
   assert.match(appJs, /is_settlement === 1/);
   assert.match(appJs, /retailEqRatio/);
   assert.match(appJs, /MTX\+0\.2×TMF/);
+});
+
+test("formatPositionGuideView handles all 4 tiers and climax control cleanly", () => {
+  const { api } = loadAppSandbox();
+  const full = api.formatPositionGuideView(
+    { tier: "full", label: "🟢 全速進攻", pct_label: "100%", max_slots: 5, reason: "站上季線", taiex_vs_ma20: 1.5, taiex_vs_ma60: 3.2, capitulation_override: false, override_note: "" },
+    { pct_ma20: 58.0 },
+  );
+  assert.equal(full.tier, "full");
+  assert.equal(full.slotsText, "最多 5 檔");
+  assert.equal(full.overrideActive, false);
+  assert.match(full.metaText, /20MA \+1\.50%/);
+  assert.match(full.metaText, /60MA \+3\.20%/);
+
+  const climax = api.formatPositionGuideView(
+    { tier: "full", label: "🟢 全速進攻（高潮控倉）", pct_label: "80%（高潮控倉）", max_slots: 4, reason: "不追高", taiex_vs_ma20: 2.0, taiex_vs_ma60: 4.0, capitulation_override: false },
+    { pct_ma20: 66.0 },
+  );
+  assert.equal(climax.slotsText, "最多 4 檔");
+  assert.equal(climax.pctLabel, "80%（高潮控倉）");
+
+  const half = api.formatPositionGuideView(
+    { tier: "half", label: "🟡 先鋒試探", pct_label: "40%～60%", max_slots: 3, reason: "試探", taiex_vs_ma20: 0.8, taiex_vs_ma60: -1.1 },
+    { pct_ma20: 51.0 },
+  );
+  assert.equal(half.slotsText, "2～3 檔");
+
+  const probe = api.formatPositionGuideView(
+    { tier: "probe", label: "🟠 慢熊假反彈警戒", pct_label: "0%～20%", max_slots: 1, reason: "慢熊", taiex_vs_ma20: -0.5, taiex_vs_ma60: -4.2 },
+    { pct_ma20: 37.0 },
+  );
+  assert.equal(probe.slotsText, "0～1 檔");
+});
+
+test("formatPositionGuideView activates amber capitulation override banner when triggered", () => {
+  const { api } = loadAppSandbox();
+  const ov = api.formatPositionGuideView(
+    {
+      tier: "stop",
+      label: "🔴 強制煞車",
+      pct_label: "0%",
+      max_slots: 0,
+      reason: "冰點期",
+      taiex_vs_ma20: -5.2,
+      taiex_vs_ma60: -8.8,
+      capitulation_override: true,
+      override_note: "⚡ 極端斷頭反核觸發：可破格解鎖 40%～60%（2～3 檔）搶 V 轉",
+    },
+    { pct_ma20: 18.0 },
+  );
+  assert.equal(ov.tier, "stop");
+  assert.equal(ov.slotsText, "0 檔");
+  assert.equal(ov.overrideActive, true);
+  assert.match(ov.overrideNote, /極端斷頭反核觸發/);
+});
+
+test("maint tab note and chart annotate 2027 130%-138% new-regime capitulation zone vs old 140%-148%", () => {
+  assert.match(indexHtml, /130%～138%/);
+  assert.match(indexHtml, /140%～148%/);
+  assert.match(appJs, /130%～138%/);
+  assert.match(appJs, /140%～148%/);
+  assert.match(appJs, /2027新制斷頭極端區/);
 });
 

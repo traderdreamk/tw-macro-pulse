@@ -2,12 +2,15 @@
 
 ## 專案概述
 - **站名**：台股動能水溫與資金輪動戰情室（`tw-macro-pulse`）
-- **目前版本**：`v2.1`
+- **目前版本**：`v2.2`
 - **生態位置**：個人台股生態鏈第 3 站（接力 `tw-stock-screener` 21:30 與 `tw-backtest-lab` 22:00，於週一至五 **22:25 TW** 自動更新；唯讀串接第 4 站 `tw-fundamental-lab` 基本面 API）。
 - **網址**：`https://traderdreamk.github.io/tw-macro-pulse/`
 - **架構**：`$0/月` 純靜態（Python 3.11+ + GitHub Actions + GitHub Pages + Tailwind 3.4.17 + Chart.js 4.4.1 + Lucide 0.460.0）。
 
-## 核心演算法與關鍵設計（v2.1 升級重點）
+## 核心演算法與關鍵設計（v2.2 升級重點）
+- **2027 四階倉位紅綠燈（`compute_position_guide`）**：依 8 年實證校準輸出 `stop`（0%／0 檔）、`full`（100%／5 檔，高潮控倉 80%／4 檔）、`half`（40%～60%／2～3 檔，檢核 5 日炸板修復率 `>= 38%`）、`probe`（0%～20%／0～1 檔，慢熊假反彈高危區）；配合 `2026/11/24` 法定追繳門檻降至 `120%`，將 **2027 實盤斷頭極端區對應下移至 `130%～138%`**（舊制 `140%～148%`），達 `all_maint_ratio < 138%` 且（`startup` 或當日跌停反核率 `>= 45%`）時觸發 `capitulation_override` 琥珀色破格解鎖提示。
+
+## 既有核心演算法（v2.1 升級重點）
 1. **Phase 1 稽核暗病修復**：
    - 美股連假對齊改採台股休市期間美股多日幾何累計報酬（修正春節／連假 52 個開紅盤並略過 50 個美股休市零 K 棒雜訊）。
    - `merge_macro_archive()` 驗核 `field_dates` 防呆，杜絕姊妹站 `macro.json` 過期結轉污染新日資料；`backfill_macro.py` 每日增量對官方 API 啟用 `overwrite=True` 自動修正初值；所有 `.json.gz` 強制 `mtime=0`。
@@ -36,9 +39,10 @@
 - `data/us_history.json.gz`：6.3 年 7 標的 Yahoo 美股日線快取（強制 `mtime=0`）。
 - `data/pulse_summary.json`（`< 370 KB` raw，硬上限 400 KB）。
 - `data/pulse_history_long.json`：6.3 年壓縮欄位式長週期序列（含 `bear_override`、`broken_repair_rate`、`ld_antinuke_rate`）。
-- `data/api/market_pulse_api.json`（v2.1，`< 50 KB` raw，100% 向下相容 v1.0/v1.1/v2.0）。
+- `data/api/market_pulse_api.json`（v2.2，`< 50 KB` raw，100% 向下相容 v1.0/v1.1/v2.0/v2.1）。
 
 ## 版本變更紀錄
+- **v2.2（2026-12-29）**：新增 2027 四階倉位紅綠燈（`compute_position_guide`：`stop`/`full`/`half`/`probe`＋高潮控倉＋慢熊假反彈警戒＋`capitulation_override` 斷頭反核破格解鎖），配合 2026/11/24 法定追繳 `120%` 新制校準 2027 實盤斷頭極端區為 `130%～138%`（舊制 `140%～148%`），同步輸出至 `pulse_summary.json` 與 `market_pulse_api.json`。
 - **v2.1（2026-12-28）**：自營交易室級重度檢修與實戰訊號升級——美股連假幾何累計對齊、期貨結算換約標記與 `MTX+0.2×TMF` 綜合散戶當量、維持率跳變防呆與 2026/11/24 130%→120% 階梯線、08:30 水溫 3 態×美股二維劇本與拉積盤抽血預警、官方 TWSE/TPEx 注意與處置微標籤、純 14 隔日沖雙級分層、炸板修復/跌停反核主升轉折指標、手機 375×620 頂部鮮度燈與 `<370KB / mtime=0` CI 守門員。
 - **v2.0（2026-12-26）**：大成級旗艦升級——純 14 家隔日沖徹底去雜訊、崩盤冰點與急殺退潮精修、每日等權校準與空頭拆解、18 處官方事件日曆勘誤、4 年期權散戶與 TWSE/TPEx 精準維持率回補、6.3 年美股隔夜條件勝率矩陣、25 條動能細分次題材 3 軌 RRG、微結構 2.0、第 4 站基本面微標籤、雙視口手機抽屜與軟截斷。
 - **v1.1（2026-12-26）**：實戰量化校準與動能盤後復盤升級。

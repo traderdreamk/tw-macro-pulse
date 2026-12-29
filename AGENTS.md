@@ -16,7 +16,7 @@
   - 情緒階段採 `temp_ema3`（`alpha=0.5`）＋急殺／跌停潮／大炸板硬性退潮閘門＋高潮寬度檢核＋微幅遲滯緩衝＋統一 `bear_override`（`pct_ma20 < 38%` 或雙指數破月線）；6 年校準採每日等權平均並拆分正常與空頭環境。
   - 美股連假對齊採台股休市期間美股多日幾何累計報酬並剔除美股休市零 K 棒雜訊；期貨 5 日斜率標記每月第三個週三結算換約日（`is_settlement`）並提供 `MTX + 0.2×TMF` 散戶綜合當量。
   - 25 條細分次題材透明標註為「編輯參考分類（非交易所官方分類）」。
-  - 2026/11/24 起法定整戶融資維持率追繳門檻已自 `130%` 調降至 `120%`，UI 與圖表須誠實註記並繪製階梯切換線。
+  - 2026/11/24 起法定整戶融資維持率追繳門檻已自 `130%` 調降至 `120%`（2027 實盤斷頭極端區對應下移至 `130%～138%`，舊制為 `140%～148%`），UI 與圖表須誠實註記並繪製階梯切換線。
 - **台灣視覺、隱私與資安規範**：
   - 嚴格遵守台股色票（**紅漲／賺／買超、綠跌／賠／賣超**）；多頭籌碼訊號（如 `籌碼共振`／`承接洗盤`／`[明日出關]`／`虧錢止血`）採天藍色票，避免與台股跌勢綠色混淆。
   - 預設深色自營交易室主題並支援淺色切換。
@@ -26,14 +26,14 @@
   - 所有動態文字必經 `escHtml()`、外部連結必經 `safeHttpUrl()`，且 `target="_blank"` 必帶 `rel="noopener noreferrer"`；URL 深連結（`?sector=`、`?date=`、`?premarket=1`）必經白名單驗證。
 
 ## 2. 輸出體積與 Schema 紅線
-- `data/pulse_summary.json`：嚴格 `< 370 KB` raw（硬上限 400 KB），禁含 `NaN` / `Infinity`（v2.0 已移除重複的 `macro.long_inst_margin_tail`）。
-- `data/api/market_pulse_api.json`：跨站唯讀生態系 API（v2.1，100% 向下相容 v1.0/v1.1/v2.0），嚴格 `< 50 KB` raw。
+- `data/pulse_summary.json`：嚴格 `< 370 KB` raw（硬上限 400 KB），禁含 `NaN` / `Infinity`（v2.0 已移除重複的 `macro.long_inst_margin_tail`；v2.2 新增 `position_guide`）。
+- `data/api/market_pulse_api.json`：跨站唯讀生態系 API（v2.2，100% 向下相容 v1.0/v1.1/v2.0/v2.1），嚴格 `< 50 KB` raw。
 - `data/macro_archive.json.gz`：增量合併、強制 `mtime=0`、永不覆寫流失既有期權、散戶、維持率與借券歷史。
 - `data/us_history.json.gz`：Yahoo Finance 7 標的日線增量快取、強制 `mtime=0`。
 
 ## 3. 改版必跑驗證清單
 1. `python3 -m py_compile scripts/*.py tests/*.py`
-2. `python3 -m unittest discover -s tests -v`（v2.1 基準 ≥ 70 項）
+2. `python3 -m unittest discover -s tests -v`（v2.2 基準 ≥ 73 項）
 3. `node --check assets/app.js && node --check assets/demo_bundle.js`
-4. `node --test tests/test_frontend.mjs`（v2.1 基準 ≥ 48 項）
+4. `node --test tests/test_frontend.mjs`（v2.2 基準 ≥ 48 項）
 5. Playwright 雙視口（`1280×800` 與 `375×620`）真實幾何與 0 錯誤驗收。

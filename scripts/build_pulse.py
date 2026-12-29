@@ -23,8 +23,8 @@ try:
 except ImportError:
     requests = None  # type: ignore[assignment]
 
-VERSION = "2.1"
-SCHEMA_VERSION = "2.1"
+VERSION = "2.2"
+SCHEMA_VERSION = "2.2"
 TZ_TW = timezone(timedelta(hours=8))
 
 RAW_LAB_BASE = "https://raw.githubusercontent.com/traderdreamk/tw-backtest-lab/main"
@@ -36,6 +36,10 @@ LOW_SAMPLE_THRESHOLD = 15
 MAINT_REGIME_CHANGE_DATE = "2026-11-24"
 MAINT_CALL_OLD = 130.0
 MAINT_CALL_NEW = 120.0
+MAINT_CAPIT_LOW_NEW = 130.0
+MAINT_CAPIT_HIGH_NEW = 138.0
+MAINT_CAPIT_LOW_OLD = 140.0
+MAINT_CAPIT_HIGH_OLD = 148.0
 TMF_LAUNCH_DATE = "2024-07-29"
 
 TWSE_NOTICE_RWD_URL = "https://www.twse.com.tw/rwd/zh/announcement/notice"
@@ -46,7 +50,7 @@ TPEX_NOTICE_OPENAPI_URL = "https://www.tpex.org.tw/openapi/v1/tpex_trading_warni
 TPEX_PUNISH_OPENAPI_URL = "https://www.tpex.org.tw/openapi/v1/tpex_disposal_information"
 
 HEADERS = {
-    "User-Agent": "tw-macro-pulse/2.1 (read-only ecosystem aggregator)",
+    "User-Agent": "tw-macro-pulse/2.2 (read-only ecosystem aggregator)",
     "Accept": "application/json, */*",
 }
 
@@ -2920,6 +2924,111 @@ def compute_loss_bleed_turnaround(daily_records: list[dict[str, Any]]) -> dict[s
     }
 
 
+def compute_position_guide(
+    taiex_c: float | None,
+    t_ma20: float | None,
+    t_ma60: float | None,
+    pct_ma20: float | None,
+    stage: str | None,
+    br_5d: float | None,
+    all_maint_ratio: float | None,
+    ld_antinuke_rate: float | None = None,
+) -> dict[str, Any]:
+    """v2.2 2027 四階倉位紅綠燈（依 8 年實證校準 ＋ 120% 新制斷頭區破格解鎖）。
+
+    檔位：
+      - stop  (🔴 0% 強制煞車，0 檔)：ice，或 (TAIEX < 60MA 且 ebb 且 pct_ma20 < 35%)
+      - full  (🟢 100% 全速進攻，5 檔；climax 控倉 80%，4 檔)：TAIEX > 60MA 且 pct_ma20 >= 45% 且非 ice/ebb
+      - half  (🟡 40%～60% 先鋒試探，2～3 檔)：未站上季線但 TAIEX > 20MA 且 pct_ma20 >= 50%
+      - probe (🟠 0%～20% 慢熊假反彈警戒，0～1 檔)：其餘情境
+    破格解鎖 capitulation_override：
+      all_maint_ratio < 138.0%（對應 2026/11/24 起 120% 新制追繳門檻）
+      且 (stage == "startup" 或當日跌停反核率 >= 45%)
+    """
+    tc = safe_float(taiex_c)
+    m20 = safe_float(t_ma20)
+    m60 = safe_float(t_ma60)
+    pm20 = safe_float(pct_ma20)
+    br5 = safe_float(br_5d)
+    amr = safe_float(all_maint_ratio)
+    ld_anti = safe_float(ld_antinuke_rate)
+    st = str(stage or "").strip()
+
+    vs_ma20 = round((tc - m20) / m20 * 100.0, 2) if (tc is not None and m20 is not None and m20 > 0) else None
+    vs_ma60 = round((tc - m60) / m60 * 100.0, 2) if (tc is not None and m60 is not None and m60 > 0) else None
+
+    below_ma60 = (tc is not None and m60 is not None and tc < m60)
+    above_ma60 = (tc is not None and m60 is not None and tc > m60)
+    above_ma20 = (tc is not None and m20 is not None and tc > m20)
+
+    if st == "ice" or (below_ma60 and st == "ebb" and pm20 is not None and pm20 < 35.0):
+        tier = "stop"
+        label = "🔴 強制煞車"
+        pct_label = "0%"
+        max_slots = 0
+        if st == "ice":
+            reason = "動能水溫落入冰點期，空倉保本、靜待虧錢止血與啟動訊號。"
+        else:
+            reason = f"大盤壓在季線下方（{vs_ma60:+.2f}%）、退潮期且 20MA 寬度僅 {pm20:.1f}%（<35%），強制空倉煞車。"
+    elif above_ma60 and pm20 is not None and pm20 >= 45.0 and st not in ("ice", "ebb"):
+        tier = "full"
+        if st == "climax":
+            label = "🟢 全速進攻（高潮控倉）"
+            pct_label = "80%（高潮控倉）"
+            max_slots = 4
+            reason = f"站上季線（{vs_ma60:+.2f}%）且寬度 {pm20:.1f}% 達標，但處高潮期宜控倉 80%（4 檔）、不追高。"
+        else:
+            label = "🟢 全速進攻"
+            pct_label = "100%"
+            max_slots = 5
+            reason = f"大盤站上季線（{vs_ma60:+.2f}%）、20MA 寬度 {pm20:.1f}%（≥45%）且非冰點/退潮，可滿倉順勢進攻（最多 5 檔）。"
+    elif (not above_ma60) and above_ma20 and pm20 is not None and pm20 >= 50.0:
+        tier = "half"
+        label = "🟡 先鋒試探"
+        pct_label = "40%～60%"
+        max_slots = 3
+        if br5 is not None and br5 >= 38.0:
+            br_note = f"5 日炸板修復率 {br5:.1f}% ≥ 38% 康復情緒未潰散"
+        elif br5 is not None:
+            br_note = f"5 日炸板修復率僅 {br5:.1f}%（<38%），留意反彈續航偏弱"
+        else:
+            br_note = "5 日炸板修復率資料不足，採保守試探"
+        reason = f"未站上季線但收復月線（{vs_ma20:+.2f}%）且寬度 {pm20:.1f}%（≥50%），可先鋒試探 2～3 檔；{br_note}。"
+    else:
+        tier = "probe"
+        label = "🟠 慢熊假反彈警戒"
+        pct_label = "0%～20%"
+        max_slots = 1
+        if below_ma60 and pm20 is not None and pm20 < 45.0:
+            reason = f"2022 慢熊假反彈高危區，嚴鎖 0～1 檔偵察（季線乖離 {vs_ma60:+.2f}%、寬度 {pm20:.1f}% < 45%）。"
+        elif st in ("ice", "ebb"):
+            reason = "動能仍處退潮整理或均線結構未轉強，僅保留 0～1 檔最強活口偵察。"
+        else:
+            reason = "尚未同時符合站上季線與寬度門檻，嚴控 0～1 檔偵察、不貿然加倉。"
+
+    capit_ok = (amr is not None and amr < MAINT_CAPIT_HIGH_NEW) and (
+        st == "startup" or (ld_anti is not None and ld_anti >= 45.0)
+    )
+    override_note = (
+        "⚡ 極端斷頭反核觸發：可破格解鎖 40%～60%（2～3 檔）搶 V 轉"
+        if capit_ok
+        else ""
+    )
+
+    return {
+        "tier": tier,
+        "label": label,
+        "pct_label": pct_label,
+        "max_slots": max_slots,
+        "reason": reason,
+        "taiex_vs_ma20": vs_ma20,
+        "taiex_vs_ma60": vs_ma60,
+        "br_5d": safe_round(br5, 1),
+        "capitulation_override": bool(capit_ok),
+        "override_note": override_note,
+    }
+
+
 # ── 主建置流程 ───────────────────────────────────────────────────────────────
 def build_pulse(
     lab_dir: Path | None,
@@ -3587,8 +3696,10 @@ def build_pulse(
 
         tc, oc = idx_rows[i]["c"], idx_rows[i]["otc_c"]
         t_win = [idx_rows[j]["c"] for j in range(max(0, i - 19), i + 1) if idx_rows[j]["c"]]
+        t_win60 = [idx_rows[j]["c"] for j in range(max(0, i - 59), i + 1) if idx_rows[j]["c"]]
         o_win = [idx_rows[j]["otc_c"] for j in range(max(0, i - 19), i + 1) if idx_rows[j]["otc_c"]]
         t_ma20 = sum(t_win) / len(t_win) if len(t_win) >= 20 else None
+        t_ma60 = sum(t_win60) / len(t_win60) if len(t_win60) >= 60 else None
         t_hi20 = max(t_win) if len(t_win) >= 20 else None
         o_ma20 = sum(o_win) / len(o_win) if len(o_win) >= 20 else None
         t_5d_pct = ((tc / idx_rows[i - 5]["c"] - 1.0) * 100.0) if (i >= 5 and idx_rows[i - 5]["c"]) else None
@@ -3598,7 +3709,9 @@ def build_pulse(
         rec["taiex"] = safe_round(tc, 2)
         rec["taiex_pct"] = safe_round(idx_rows[i]["pct"], 2)
         rec["taiex_ma20"] = safe_round(t_ma20, 2)
+        rec["taiex_ma60"] = safe_round(t_ma60, 2)
         rec["taiex_vs_ma20_pct"] = round((tc - t_ma20) / t_ma20 * 100.0, 2) if (tc and t_ma20 and t_ma20 > 0) else None
+        rec["taiex_vs_ma60_pct"] = round((tc - t_ma60) / t_ma60 * 100.0, 2) if (tc and t_ma60 and t_ma60 > 0) else None
         rec["otc"] = safe_round(oc, 2)
         rec["otc_pct"] = safe_round(idx_rows[i]["otc_pct"], 2)
         rec["otc_idx_ma20"] = safe_round(o_ma20, 2)
@@ -4102,6 +4215,10 @@ def build_pulse(
         "old_call_pct": 130.0,
         "new_call_pct": 120.0,
         "current_call_pct": cur_call_pct,
+        "capitulation_low_pct": MAINT_CAPIT_LOW_NEW,
+        "capitulation_high_pct": MAINT_CAPIT_HIGH_NEW,
+        "old_capitulation_low_pct": MAINT_CAPIT_LOW_OLD,
+        "old_capitulation_high_pct": MAINT_CAPIT_HIGH_OLD,
         "latest_twse": lt_twse_maint,
         "latest_otc": maint_otc_cov.get("latest"),
         "latest_all": latest_all_maint,
@@ -4111,9 +4228,21 @@ def build_pulse(
         "anomaly_count": maint_anomaly_cnt,
     }
 
+    position_guide = compute_position_guide(
+        taiex_c=latest["taiex"],
+        t_ma20=latest["taiex_ma20"],
+        t_ma60=latest["taiex_ma60"],
+        pct_ma20=latest["pct_ma20"],
+        stage=stage_key,
+        br_5d=(loss_bleed_turnaround.get("ma5") or {}).get("broken_repair_rate"),
+        all_maint_ratio=latest_all_maint,
+        ld_antinuke_rate=(loss_bleed_turnaround.get("today") or {}).get("ld_antinuke_rate"),
+    )
+
     pulse_summary: dict[str, Any] = {
         "version": VERSION, "schema_version": SCHEMA_VERSION, "generated_at": generated_at,
         "trade_date": latest_dt, "span_years": span_years, "history_days": n_days, "history_range": [dates[0], dates[-1]],
+        "position_guide": position_guide,
         "playbook": {
             "temperature": latest["temp"], "temp_ema3": latest["temp_ema3"],
             "temp_delta_5d": latest["temp_delta_5d"], "temp_ema3_delta_5d": latest["temp_ema3_delta_5d"],
@@ -4125,7 +4254,8 @@ def build_pulse(
         },
         "latest": {
             "d": latest_dt, "taiex": latest["taiex"], "taiex_pct": latest["taiex_pct"], "taiex_ma20": latest["taiex_ma20"],
-            "taiex_vs_ma20_pct": latest["taiex_vs_ma20_pct"],
+            "taiex_ma60": latest["taiex_ma60"], "taiex_vs_ma20_pct": latest["taiex_vs_ma20_pct"],
+            "taiex_vs_ma60_pct": latest["taiex_vs_ma60_pct"],
             "otc": latest["otc"], "otc_pct": latest["otc_pct"], "otc_idx_ma20": latest["otc_idx_ma20"],
             "twse_turnover_yi": latest["twse_turnover_yi"], "lu": latest["lu"], "ld": latest["ld"], "broken": latest["broken"],
             "one_word": latest["one_word"], "one_word_ratio": latest["one_word_ratio"], "lock_rate": latest["lock_rate"],
@@ -4171,7 +4301,7 @@ def build_pulse(
             "us_cond_matrix": us_cond_matrix,
             "open_gap_stats": open_gap_stats,
             "sbl_summary": sbl_summary,
-            "maint_ratio_note": "精準口徑：官方個股融資張數×1000×收盤價÷官方融資餘額金額（2026/11/24 起法定整戶追繳門檻已自 130% 調降至 120%）",
+            "maint_ratio_note": "精準口徑：官方個股融資張數×1000×收盤價÷官方融資餘額金額（2026/11/24 法定追繳線調降至 120% → 2027 實盤斷頭極端區對應下移至 130%～138%，舊制為 140%～148%）",
         },
         "events_upcoming": upcoming_14d,
         "events_calendar": events_calendar,
@@ -4192,6 +4322,7 @@ def build_pulse(
     vip_lt = vip_data.get("latest") or {}
     market_pulse_api: dict[str, Any] = {
         "schema_version": SCHEMA_VERSION, "version": VERSION, "generated_at": generated_at, "trade_date": latest_dt,
+        "position_guide": position_guide,
         "temperature": latest["temp"], "temp_ema3": latest["temp_ema3"],
         "temp_delta_5d": latest["temp_delta_5d"], "temp_ema3_delta_5d": latest["temp_ema3_delta_5d"],
         "stage": stage_key, "stage_label": stage_info["label"], "bear_override": bear_ov,
