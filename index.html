@@ -26,7 +26,7 @@
       if (meta) meta.setAttribute('content', mode === 'light' ? 'light' : 'dark');
     })();
   </script>
-  <title>台股動能水溫與資金輪動戰情室 v2.0｜tw-macro-pulse</title>
+  <title>台股動能水溫與資金輪動戰情室 v2.1｜tw-macro-pulse</title>
   <meta name="theme-color" content="#050914" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
@@ -193,16 +193,22 @@
     </div>
 
     <div class="max-w-7xl mx-auto px-3 sm:px-6 py-2 flex flex-wrap items-center justify-between gap-2">
-      <div class="flex items-center gap-2.5 min-w-0">
+      <div class="flex items-center gap-2.5 min-w-0 max-w-full">
         <div class="w-8 h-8 rounded-xl bg-gradient-to-br from-rose-500 to-amber-500 text-white flex items-center justify-center shrink-0 shadow-sm" aria-hidden="true">
           <i data-lucide="activity" class="w-4 h-4"></i>
         </div>
         <div class="min-w-0">
           <h1 class="text-sm sm:text-base font-bold tracking-tight truncate">
             台股動能水溫與資金輪動戰情室
-            <span class="ml-1 text-[11px] font-mono font-semibold px-1.5 py-0.5 rounded bg-rose-500/15 text-rose-600 dark:text-rose-300">v2.0</span>
+            <span class="ml-1 text-[11px] font-mono font-semibold px-1.5 py-0.5 rounded bg-rose-500/15 text-rose-600 dark:text-rose-300">v2.1</span>
           </h1>
-          <p id="headerMetaText" class="text-[11px] text-slate-500 dark:text-slate-400 truncate">動能鎖漲戰情室 · 35 產業 / 25 次題材 RRG · 純14隔日沖 · 融資維持率</p>
+          <div class="flex flex-wrap items-center gap-1.5 mt-0.5 min-w-0">
+            <span id="freshnessBadge" title="資料基準交易日與鮮度檢查" class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] sm:text-[11px] font-mono font-semibold bg-slate-200/80 dark:bg-slate-800 text-slate-600 dark:text-slate-300 whitespace-nowrap shrink-0">
+              <span id="freshnessDot" class="w-1.5 h-1.5 rounded-full bg-slate-400 shrink-0" aria-hidden="true"></span>
+              <span id="freshnessText">載入基準日…</span>
+            </span>
+            <p id="headerMetaText" class="hidden sm:block text-[11px] text-slate-500 dark:text-slate-400 truncate">動能鎖漲戰情室 · 35 產業 / 25 次題材 RRG · 純14隔日沖 · 融資維持率</p>
+          </div>
         </div>
       </div>
 
@@ -224,12 +230,14 @@
     <section id="premarketBanner" class="hidden pulse-card rounded-2xl p-4 border-amber-500/40 bg-amber-50/70 dark:bg-amber-950/25 space-y-3" aria-label="08:30 盤前 60 秒快覽">
       <div class="flex flex-wrap items-center justify-between gap-2">
         <div>
-          <h2 class="text-sm sm:text-base font-bold text-amber-800 dark:text-amber-200">☀️ 08:30 盤前 60 秒快覽</h2>
+          <h2 class="text-sm sm:text-base font-bold text-amber-800 dark:text-amber-200">☀️ 08:30 盤前 60 秒快覽（水溫 3 態 × 美股二維劇本）</h2>
           <p id="premarketAdviceText" class="text-xs text-slate-700 dark:text-slate-200 mt-0.5">—</p>
         </div>
         <button id="premarketCloseBtn" type="button" class="text-xs px-2.5 py-1 rounded-lg bg-white/80 dark:bg-slate-900 border border-slate-300/70 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 transition">收合 ✕</button>
       </div>
-      <div id="premarketContent" class="grid grid-cols-1 lg:grid-cols-3 gap-3 text-xs"></div>
+      <div id="premarketFreshnessAlert" class="hidden rounded-xl px-3 py-2 text-xs font-semibold bg-rose-500/15 border border-rose-500/40 text-rose-700 dark:text-rose-200"></div>
+      <div id="premarketBleedAlert" class="hidden rounded-xl px-3 py-2 text-xs font-semibold border"></div>
+      <div id="premarketContent" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs"></div>
     </section>
 
     <!-- 覆盤時光機橫幅 -->
@@ -317,7 +325,7 @@
       <div class="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 class="text-base sm:text-lg font-bold">短線情緒週期與「昨日漲停 → 今日賺錢效應」</h2>
-          <p class="text-xs text-slate-500 dark:text-slate-400">v2.0 修正崩盤冰點計分、新增急殺硬性退潮閘門與高潮寬度檢核；預設軟截斷防長尾極端值壓扁圖表</p>
+          <p class="text-xs text-slate-500 dark:text-slate-400">v2.1 新增「昨日炸板修復率／跌停反核率」主升轉折領先指標與官方注意／處置微標籤；預設軟截斷防長尾極端值壓扁圖表</p>
         </div>
         <div id="sentimentRangePills" class="inline-flex rounded-xl bg-slate-200/80 dark:bg-slate-900 p-1 gap-1 text-xs" role="group" aria-label="切換時間週期">
           <button type="button" data-range="60" class="range-btn px-3 py-1 rounded-lg font-semibold transition">近 60 日</button>
@@ -343,15 +351,15 @@
         </div>
         <div class="pulse-card rounded-2xl p-4 space-y-2">
           <div class="flex flex-wrap items-center justify-between gap-2">
-            <h3 class="text-sm font-bold">昨日漲停 → 今日溢價 / 收盤均報 (含 5 日平滑)</h3>
-            <span class="text-[11px] text-slate-400">正值代表隔日接力賺錢效應健康</span>
+            <h3 class="text-sm font-bold">昨日漲停 → 今日溢價 / 收盤均報 ＆ 炸板修復率</h3>
+            <span class="text-[11px] text-slate-400">賺錢效應（左軸）與炸板修復止血率（右軸%）</span>
           </div>
           <div class="relative h-64 sm:h-72 w-full"><canvas id="profitEffectChart"></canvas></div>
         </div>
       </div>
 
-      <!-- 動能鎖漲微結構 2.0：高標核按鈕 / 連板晉級漏斗 / 資金風格偏好 -->
-      <div id="microstructureGrid" class="grid grid-cols-1 lg:grid-cols-3 gap-3"></div>
+      <!-- 動能鎖漲微結構 2.1：高標核按鈕（含注意/處置）/ 連板晉級漏斗 / 資金風格偏好 / 炸板修復＆跌停反核 -->
+      <div id="microstructureGrid" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3"></div>
 
       <!-- 今日板塊復盤 3 頁籤 + 歷史校準 / 相似盤勢鏡像 2 頁籤 -->
       <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
@@ -379,7 +387,7 @@
               <tbody id="streakLeadersBody" class="divide-y divide-slate-100 dark:divide-slate-800/70"></tbody>
             </table>
           </div>
-          <div class="text-[10px] text-slate-400">微標籤串接第 4 站基本面 API：🔥真業績 / 🌱轉機 / 💨空氣局 / 🔴雷（高危多紅燈才掛）；📊 直跳白話健檢</div>
+          <div class="text-[10px] text-slate-400">官方微標籤：[注意] / [處置中] / [明日出關]（TWSE/TPEx 免費 OpenAPI，失敗自動降級）；第 4 站基本面：🔥真業績 / 🌱轉機 / 💨空氣局 / 🔴雷；📊 直跳健檢</div>
         </div>
 
         <div class="pulse-card rounded-2xl p-4 space-y-3">
@@ -483,27 +491,30 @@
       <div id="vipDumpBanner" class="rounded-2xl border px-4 py-3 text-xs sm:text-sm"></div>
       <div id="vipFactionCards" class="grid grid-cols-1 md:grid-cols-3 gap-3"></div>
 
-      <!-- 明日 09:00 純隔日沖倒貨高危 Top 10 -->
+      <!-- 明日 09:00 純隔日沖倒貨高危 Top 10（雙級分層：籌碼佔比% × 封板壓力） -->
       <div class="pulse-card rounded-2xl p-4 space-y-2.5">
         <div class="flex flex-wrap items-center justify-between gap-2">
           <div>
-            <h3 class="text-sm font-bold text-rose-600 dark:text-rose-300">💣 明日 09:00 純隔日沖倒貨高危 Top 10（已剔除總公司避險單）</h3>
-            <p class="text-[11px] text-slate-500 dark:text-slate-400">硬閘門：純14家買進 ≥ 1 家、純淨額 ≥ 0.15 億、成交額 ≥ 0.5 億，並排除單點法人異常對敲</p>
+            <h3 class="text-sm font-bold text-rose-600 dark:text-rose-300">💣 明日 09:00 純隔日沖倒貨高危 Top 10（籌碼佔比% × 封板壓力雙級分層）</h3>
+            <p class="text-[11px] text-slate-500 dark:text-slate-400">硬閘門：純14家買進 ≥ 1 家、純淨額 ≥ 0.15 億、成交額 ≥ 0.5 億，結合「純買超÷總量%」與波段外資同買／振幅區分 🔴孤軍高危 vs 🟡接力換手</p>
           </div>
-          <span class="text-[11px] text-slate-400">點代號看選股・📊看基本面</span>
+          <div class="flex items-center gap-2">
+            <span id="vipDumpTierSummary" class="text-[11px] font-mono px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">—</span>
+            <span class="text-[11px] text-slate-400 hidden sm:inline">點代號看選股・📊看基本面</span>
+          </div>
         </div>
         <div class="overflow-x-auto scroll-thin" role="region" tabindex="0" aria-label="明日隔日沖高危倒貨名單">
-          <table class="table-sticky w-full text-xs text-left min-w-[760px]">
+          <table class="table-sticky w-full text-xs text-left min-w-[780px]">
             <thead>
               <tr class="border-b border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400">
                 <th class="sticky-col py-2 px-2">代號 / 名稱</th>
                 <th class="py-2 px-2 text-right">今日漲幅</th>
                 <th class="py-2 px-2 text-right">純家數(買/總)</th>
                 <th class="py-2 px-2 text-right">純14淨買(張/億)</th>
-                <th class="py-2 px-2 text-right">純佔成交額</th>
+                <th class="py-2 px-2 text-right">純佔總量 / 振幅</th>
                 <th class="py-2 px-2 text-right">總公司參考</th>
                 <th class="py-2 px-2 text-right">波段+外資</th>
-                <th class="py-2 px-2 text-center">風險判讀</th>
+                <th class="py-2 px-2 text-center">雙級風險分層</th>
               </tr>
             </thead>
             <tbody id="vipDumpWatchlistBody" class="divide-y divide-slate-100 dark:divide-slate-800/70"></tbody>
@@ -664,6 +675,7 @@
           </div>
         </div>
         <div id="sblSummaryBar" class="hidden rounded-xl bg-slate-50 dark:bg-slate-900/70 border border-slate-200/70 dark:border-slate-800 px-3 py-2 text-[11px] font-mono text-slate-600 dark:text-slate-300"></div>
+        <div id="macroSlopeNote" class="hidden rounded-xl bg-slate-50 dark:bg-slate-900/70 border border-slate-200/70 dark:border-slate-800 px-3 py-2 text-[11px] font-mono text-slate-600 dark:text-slate-300"></div>
         <div id="macroCoveragePills" class="flex flex-wrap gap-1.5 text-[11px]"></div>
         <div class="relative h-64 sm:h-72 w-full"><canvas id="chipMacroChart"></canvas></div>
       </div>
@@ -712,12 +724,13 @@
     </section>
 
     <footer class="pulse-card rounded-2xl px-4 py-3 text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-      <strong class="text-slate-700 dark:text-slate-300">誠實量化與風險聲明（v2.0）：</strong>
+      <strong class="text-slate-700 dark:text-slate-300">誠實量化與風險聲明（v2.1）：</strong>
       本站為個人自用純靜態台股量化工具，僅提供歷史統計與盤後籌碼輪動觀察，不構成任何投資建議。
-      情緒週期採 3 日 EMA 平滑、崩盤零樣本冰點修正與急殺硬性退潮閘門，並以每日等權校準拆分正常與空頭環境；
-      VIP 分點已全面改採純隔日沖經典 14 家口徑（總公司 5 家僅列輔助參考）；
+      美股連假已改採台股休市期間美股多日幾何累計報酬並剔除美股休市零 K 棒雜訊；凡條件勝率樣本數 n &lt; 15 一律灰字降級並標註「低樣本參考」；
+      VIP 分點全面採純隔日沖經典 14 家口徑並以「籌碼佔比% × 封板壓力」雙級分層（總公司 5 家僅列參考）；
+      期貨斜率標記每月第三個週三結算換約日並提供小台＋0.2×微台綜合散戶當量；
       25 條細分次題材屬編輯參考分類（非交易所官方分類）；
-      期權、維持率與借券不足 60 日絕不偽造多年度百分位（微台誠實標註起日 2024-07-29，2026/11/24 起法定整戶維持率追繳門檻改為 120%）。
+      期權、維持率與借券不足 60 日絕不偽造多年度百分位（微台起日 2024-07-29，2026/11/24 起法定整戶維持率追繳門檻由 130% 調降至 120%）。
     </footer>
   </main>
 

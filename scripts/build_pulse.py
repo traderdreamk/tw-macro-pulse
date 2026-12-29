@@ -18,20 +18,35 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-import requests
+try:
+    import requests
+except ImportError:
+    requests = None  # type: ignore[assignment]
 
-VERSION = "2.0"
-SCHEMA_VERSION = "2.0"
+VERSION = "2.1"
+SCHEMA_VERSION = "2.1"
 TZ_TW = timezone(timedelta(hours=8))
 
 RAW_LAB_BASE = "https://raw.githubusercontent.com/traderdreamk/tw-backtest-lab/main"
 RAW_SCREENER_BASE = "https://raw.githubusercontent.com/traderdreamk/tw-stock-screener/main"
 RAW_FUND_BASE = "https://raw.githubusercontent.com/traderdreamk/tw-fundamental-lab/main"
-MAX_SUMMARY_BYTES = 400 * 1024
+MAX_SUMMARY_BYTES = 370 * 1024
 MAX_API_BYTES = 50 * 1024
+LOW_SAMPLE_THRESHOLD = 15
+MAINT_REGIME_CHANGE_DATE = "2026-11-24"
+MAINT_CALL_OLD = 130.0
+MAINT_CALL_NEW = 120.0
+TMF_LAUNCH_DATE = "2024-07-29"
+
+TWSE_NOTICE_RWD_URL = "https://www.twse.com.tw/rwd/zh/announcement/notice"
+TWSE_PUNISH_RWD_URL = "https://www.twse.com.tw/rwd/zh/announcement/punish"
+TWSE_NOTICE_OPENAPI_URL = "https://openapi.twse.com.tw/v1/announcement/notice"
+TWSE_PUNISH_OPENAPI_URL = "https://openapi.twse.com.tw/v1/announcement/punish"
+TPEX_NOTICE_OPENAPI_URL = "https://www.tpex.org.tw/openapi/v1/tpex_trading_warning_information"
+TPEX_PUNISH_OPENAPI_URL = "https://www.tpex.org.tw/openapi/v1/tpex_disposal_information"
 
 HEADERS = {
-    "User-Agent": "tw-macro-pulse/2.0 (read-only ecosystem aggregator)",
+    "User-Agent": "tw-macro-pulse/2.1 (read-only ecosystem aggregator)",
     "Accept": "application/json, */*",
 }
 
@@ -309,11 +324,14 @@ def atomic_write_json(path: Path, obj: Any) -> int:
 
 
 def atomic_write_gz_json(path: Path, obj: Any) -> int:
+    """以強制 mtime=0 寫入確定性 .json.gz，避免重跑造成無實質變動的二進位 diff。"""
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(path.suffix + ".tmp")
     clean = sanitize_json_obj(obj)
-    with gzip.open(tmp, "wt", encoding="utf-8", compresslevel=9) as fp:
-        json.dump(clean, fp, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+    raw = json.dumps(clean, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8")
+    with open(tmp, "wb") as raw_fp:
+        with gzip.GzipFile(filename="", mode="wb", compresslevel=9, fileobj=raw_fp, mtime=0) as gz_fp:
+            gz_fp.write(raw)
     os.replace(tmp, path)
     return path.stat().st_size
 
@@ -831,7 +849,51 @@ def compute_rrg_snapshot(
     return out
 
 
-# ── VIP 27 家分點：留倉鎖碼、純隔日沖(14) vs 總公司(5)、高危倒貨 Top 10 ──────
+# ── VIP 27 家分點：留倉鎖碼、純隔日沖(14) vs 總公司(5)、雙級高危倒貨 Top 10 ───
+def classify_dump_risk_tier(
+    dt_pure_vol_share_pct: float,
+    smart_net_yi: float,
+    dt_pure_net_yi: float,
+    is_lu: bool,
+    is_broken: bool,
+    amplitude_pct: float | None = None,
+) -> dict[str, str]:
+    """v2.1 純淨隔日沖雷達「籌碼佔比% × 封板壓力」雙級分層：
+      - 紅燈（孤軍高危）：無波段/外資同買護盤，且純 14 家佔成交量高（≥8%）或低振幅硬鎖（漲停+振幅≤6.5%+佔比≥5%）或孤軍炸板。
+      - 黃燈（接力換手）：波段/外資同買承接，或高振幅充分換手／籌碼佔比相對分散。
+    """
+    has_smart_backing = smart_net_yi >= max(0.2, 0.35 * max(0.0, dt_pure_net_yi))
+    tight_lock = is_lu and dt_pure_vol_share_pct >= 5.0 and (amplitude_pct is None or amplitude_pct <= 6.5)
+    high_share_orphan = (not has_smart_backing) and dt_pure_vol_share_pct >= 8.0
+    broken_orphan = is_broken and smart_net_yi <= 0.0
+
+    if (not has_smart_backing) and (high_share_orphan or tight_lock or broken_orphan):
+        if broken_orphan:
+            reason = f"炸板孤軍被套（佔量 {dt_pure_vol_share_pct:.1f}%）"
+        elif tight_lock:
+            amp_s = f"振幅 {amplitude_pct:.1f}% " if amplitude_pct is not None else ""
+            reason = f"孤軍{amp_s}鎖板（佔量 {dt_pure_vol_share_pct:.1f}%）"
+        else:
+            reason = f"純14佔量 {dt_pure_vol_share_pct:.1f}%・無波段外資同買"
+        return {
+            "risk_tier": "red",
+            "risk_tier_label": "🔴 紅燈：孤軍高危",
+            "tier_reason": reason,
+        }
+
+    if has_smart_backing:
+        reason = f"波段/外資同買 {smart_net_yi:+.2f}億（佔量 {dt_pure_vol_share_pct:.1f}%）"
+    elif amplitude_pct is not None and amplitude_pct > 6.5:
+        reason = f"振幅 {amplitude_pct:.1f}% 充分換手（佔量 {dt_pure_vol_share_pct:.1f}%）"
+    else:
+        reason = f"純14佔量 {dt_pure_vol_share_pct:.1f}%・尚屬接力換手"
+    return {
+        "risk_tier": "yellow",
+        "risk_tier_label": "🟡 黃燈：接力換手",
+        "tier_reason": reason,
+    }
+
+
 def aggregate_vip_brokers(
     merged_broker_days: dict[str, dict[str, Any]],
     price_lookup: dict[str, dict[str, float]],
@@ -1085,8 +1147,11 @@ def aggregate_vip_brokers(
         pct = float(meta.get("pct") or 0.0)
         is_lu = bool(meta.get("is_lu"))
         is_broken = bool(meta.get("is_broken"))
+        vol_lots = float(meta.get("vol") or 0.0)
+        amp_pct = safe_round(safe_float(meta.get("amplitude_pct")), 1)
         dt_pure_share = round(dt_pure / tv_yi * 100.0, 1)
-        if not (is_lu or is_broken or pct >= 3.0 or (dt_pure_share >= 8.0 and pct >= 1.5)):
+        dt_pure_vol_share = round(sa["dt_pure_net_lots"] / vol_lots * 100.0, 1) if vol_lots > 0 else dt_pure_share
+        if not (is_lu or is_broken or pct >= 3.0 or (dt_pure_vol_share >= 8.0 and pct >= 1.5)):
             continue
         # 單點法人異常防呆：非漲停且僅 1 家純分點買進，但 >= 4 家純分點反向賣超（如大型權值對敲）
         if not is_lu and dt_pure_cnt == 1 and dt_pure_sell_cnt >= 4:
@@ -1102,21 +1167,31 @@ def aggregate_vip_brokers(
             rkey, rlbl = "dt_heavy", "⚠️ 隔日沖偏重"
             m_smart = 1.05
 
+        tier_info = classify_dump_risk_tier(
+            dt_pure_vol_share_pct=dt_pure_vol_share,
+            smart_net_yi=smart_net,
+            dt_pure_net_yi=dt_pure,
+            is_lu=is_lu,
+            is_broken=is_broken,
+            amplitude_pct=amp_pct,
+        )
+
         b_status = 2.8 if is_lu else (1.5 if is_broken else (1.0 if pct >= 5.0 else 0.0))
         rank_score = (
             2.2 * math.log1p(2.5 * dt_pure)
-            + 0.22 * min(dt_pure_share, 25.0)
+            + 0.22 * min(dt_pure_vol_share, 25.0)
             + b_status
             + 0.65 * min(dt_pure_cnt - 1, 4)
         ) * m_smart
 
         top_brs = sorted(sa["dt_pure_branches"], key=lambda x: -x[0])[:3]
-        dump_cands.append((rank_score, dt_pure_share, {
+        dump_cands.append((rank_score, dt_pure_vol_share, {
             "code": code,
             "name": meta.get("name") or sa["name"] or code,
             "sector": meta.get("sector") or code_to_sector.get(code) or "未分類",
             "close": round(float(meta.get("close") or 0.0), 2),
             "pct": round(pct, 2),
+            "amplitude_pct": amp_pct,
             "is_lu": is_lu,
             "is_broken": is_broken,
             "turnover_yi": round(tv_yi, 2),
@@ -1130,9 +1205,13 @@ def aggregate_vip_brokers(
             "dt_hq_net_yi": dt_hq,
             "dt_share_pct": dt_pure_share,
             "dt_pure_share_pct": dt_pure_share,
+            "dt_pure_vol_share_pct": dt_pure_vol_share,
             "smart_net_yi": smart_net,
             "risk_tag": rkey,
             "risk_label": rlbl,
+            "risk_tier": tier_info["risk_tier"],
+            "risk_tier_label": tier_info["risk_tier_label"],
+            "tier_reason": tier_info["tier_reason"],
             "score": round(rank_score, 2),
             "top_pure_branches": [f"{b[1]}({b[0]:+.2f}億)" for b in top_brs],
         }))
@@ -1323,7 +1402,38 @@ def compute_historical_twins(
 
 
 # ── 總經期權永久增量累積與覆蓋天數（整合官方 index_history）─────────────────
+_MACRO_FIELD_DATE_GROUP: dict[str, str] = {
+    "taiex": "taiex", "taiexChg": "taiex", "taiexPct": "taiex", "taiexTurnoverYi": "taiex",
+    "otc": "otc", "otcChg": "otc", "otcPct": "otc",
+    "twseForeignYi": "twseInstTotalYi", "twseTrustYi": "twseInstTotalYi",
+    "twseDealerYi": "twseInstTotalYi", "twseDealerSelfYi": "twseInstTotalYi",
+    "twseDealerHedgeYi": "twseInstTotalYi", "twseInstTotalYi": "twseInstTotalYi",
+    "otcForeignYi": "otcInstTotalYi", "otcTrustYi": "otcInstTotalYi",
+    "otcDealerYi": "otcInstTotalYi", "otcDealerSelfYi": "otcInstTotalYi",
+    "otcDealerHedgeYi": "otcInstTotalYi", "otcInstTotalYi": "otcInstTotalYi",
+    "marginBalYi": "marginBalYi", "marginChgYi": "marginBalYi",
+    "marginLots": "marginBalYi", "marginLotsChg": "marginBalYi",
+    "shortLots": "marginBalYi", "shortLotsChg": "marginBalYi",
+    "txForeignOiNet": "txForeignOiNet", "txTrustOiNet": "txForeignOiNet",
+    "txDealerOiNet": "txForeignOiNet", "txForeignOiChg": "txForeignOiNet",
+    "txForeignTradeNet": "txForeignOiNet", "txTotalOI": "txForeignOiNet",
+    "mtxRetailNet": "mtxRetailRatio", "mtxTotalOI": "mtxRetailRatio", "mtxRetailRatio": "mtxRetailRatio",
+    "tmfRetailNet": "mtxRetailRatio", "tmfTotalOI": "mtxRetailRatio", "tmfRetailRatio": "mtxRetailRatio",
+    "txoForeignCallOiNet": "txoForeignCallOiNet", "txoForeignCallValYi": "txoForeignCallOiNet",
+    "txoForeignPutOiNet": "txoForeignCallOiNet", "txoForeignPutValYi": "txoForeignCallOiNet",
+    "pcOiRatio": "pcOiRatio", "pcVolRatio": "pcOiRatio", "callOI": "pcOiRatio", "putOI": "pcOiRatio",
+    "top10SpecNearNet": "top10SpecNearNet", "top10SpecNearBuy": "top10SpecNearNet",
+    "top10SpecNearSell": "top10SpecNearNet", "top10SpecAllNet": "top10SpecNearNet",
+    "top5SpecNearNet": "top10SpecNearNet",
+    "usdTwd": "usdTwd", "usdTwdChg": "usdTwd",
+}
+
+
 def merge_macro_archive(existing_path: Path, incoming_macro: dict[str, Any] | None) -> dict[str, Any]:
+    """增量合併總經歷史。v2.1 修復：
+      1. 不以姊妹站覆蓋既有官方 OpenAPI 精準欄位（僅填補缺值 None）。
+      2. 檢核 incoming_macro.field_dates，嚴禁將 latest 中過期沿用（carry-forward）的舊日欄位汙染寫入新交易日。
+    """
     days_map: dict[str, dict[str, Any]] = {}
     if existing_path.exists():
         try:
@@ -1345,23 +1455,125 @@ def merge_macro_archive(existing_path: Path, incoming_macro: dict[str, Any] | No
                 continue
             dst = days_map.setdefault(dt, {"date": dt})
             for k, v in row.items():
-                if v is not None:
+                if v is not None and dst.get(k) is None:
                     dst[k] = v
+
         latest = incoming_macro.get("latest")
+        field_dates = incoming_macro.get("field_dates") if isinstance(incoming_macro.get("field_dates"), dict) else {}
         if isinstance(latest, dict) and latest.get("date"):
             dt = str(latest["date"]).strip()
             dst = days_map.setdefault(dt, {"date": dt})
             for k, v in latest.items():
-                if v is not None:
-                    dst[k] = v
+                if v is None or k == "date":
+                    continue
+                if dst.get(k) is not None:
+                    continue
+                if field_dates:
+                    anchor = _MACRO_FIELD_DATE_GROUP.get(k, k)
+                    f_dt = field_dates.get(anchor)
+                    if f_dt is not None and str(f_dt).strip() != dt:
+                        continue
+                dst[k] = v
 
     sorted_dates = sorted(days_map.keys())
     return {
         "version": VERSION,
         "updated_at": datetime.now(TZ_TW).isoformat(timespec="seconds"),
+        "tmf_launch_date": TMF_LAUNCH_DATE,
         "days_count": len(sorted_dates),
         "date_range": [sorted_dates[0], sorted_dates[-1]] if sorted_dates else [],
         "days": {dt: days_map[dt] for dt in sorted_dates},
+    }
+
+
+def is_taifex_settlement_date(dt_iso: str, trading_dates_set: set[str] | None = None) -> bool:
+    """判斷指定交易日是否為台指期月結算日（每月第三個週三，若遇休市順延至次一交易日）。"""
+    try:
+        d = date.fromisoformat(str(dt_iso))
+    except ValueError:
+        return False
+    first = date(d.year, d.month, 1)
+    offset = (2 - first.weekday()) % 7  # 2 = Wednesday
+    raw_settle = first + timedelta(days=offset + 14)
+    if trading_dates_set:
+        cur = raw_settle
+        for _ in range(14):
+            iso = cur.isoformat()
+            if iso in trading_dates_set:
+                return iso == dt_iso
+            cur += timedelta(days=1)
+        return False
+    cur = raw_settle
+    while cur.weekday() >= 5 or cur.isoformat() in TW_MARKET_HOLIDAYS:
+        cur += timedelta(days=1)
+    return cur == d
+
+
+def compute_retail_eq_metrics(row: dict[str, Any] | None) -> dict[str, float | None]:
+    """計算小台＋0.2×微台散戶綜合當量（MTX + 0.2×TMF；僅於 TMF 起日後雙欄位齊備時計算，絕不造假）。"""
+    if not isinstance(row, dict):
+        return {"retailEqNet": None, "retailEqTotalOI": None, "retailEqRatio": None, "tmfEqSharePct": None}
+    mtx_net = safe_float(row.get("mtxRetailNet"))
+    mtx_oi = safe_float(row.get("mtxTotalOI"))
+    tmf_net = safe_float(row.get("tmfRetailNet"))
+    tmf_oi = safe_float(row.get("tmfTotalOI"))
+    if mtx_net is None or mtx_oi is None or mtx_oi <= 0 or tmf_net is None or tmf_oi is None or tmf_oi <= 0:
+        return {"retailEqNet": None, "retailEqTotalOI": None, "retailEqRatio": None, "tmfEqSharePct": None}
+    eq_net = mtx_net + 0.2 * tmf_net
+    eq_oi = mtx_oi + 0.2 * tmf_oi
+    if eq_oi <= 0:
+        return {"retailEqNet": None, "retailEqTotalOI": None, "retailEqRatio": None, "tmfEqSharePct": None}
+    return {
+        "retailEqNet": round(eq_net, 1),
+        "retailEqTotalOI": round(eq_oi, 1),
+        "retailEqRatio": round(eq_net / eq_oi * 100.0, 2),
+        "tmfEqSharePct": round((0.2 * tmf_oi) / eq_oi * 100.0, 1),
+    }
+
+
+def compute_futures_slopes(
+    days_map: dict[str, dict[str, Any]],
+    sorted_dates: list[str],
+    settle_dates: set[str],
+    window: int = 5,
+) -> dict[str, Any]:
+    """計算期貨 5 日斜率並標註是否跨月結算日（防結算換約 OI 驟降假減倉汙染判讀）。"""
+    if len(sorted_dates) < 2:
+        return {"crosses_settlement": False, "settlement_dates_in_win": [], "latest_is_settlement": False, "metrics": {}}
+    tail_dates = sorted_dates[-(window + 1):]
+    settle_in_win = [d for d in tail_dates[1:] if d in settle_dates]
+    crosses = len(settle_in_win) > 0
+    latest_dt = sorted_dates[-1]
+    latest_is_settle = latest_dt in settle_dates
+
+    # 結算後乾淨基準日：若近 5 日跨結算，改以最近結算日收盤作為換約後基準，避免把結算減倉算成方向訊號
+    clean_base_dt = settle_in_win[-1] if (crosses and settle_in_win[-1] != latest_dt) else tail_dates[0]
+
+    def _get_val(dt: str, field: str) -> float | None:
+        r = days_map.get(dt) or {}
+        if field == "retailEqRatio":
+            return compute_retail_eq_metrics(r)["retailEqRatio"]
+        return safe_float(r.get(field))
+
+    metrics: dict[str, Any] = {}
+    for field in ("txForeignOiNet", "mtxRetailRatio", "tmfRetailRatio", "retailEqRatio"):
+        cur_v = _get_val(latest_dt, field)
+        raw_base_v = _get_val(tail_dates[0], field)
+        clean_base_v = _get_val(clean_base_dt, field)
+        raw_d5 = round(cur_v - raw_base_v, 2) if (cur_v is not None and raw_base_v is not None) else None
+        clean_d = round(cur_v - clean_base_v, 2) if (cur_v is not None and clean_base_v is not None and clean_base_dt != latest_dt) else None
+        metrics[field] = {
+            "latest": safe_round(cur_v, 2),
+            "raw_5d_chg": raw_d5,
+            "clean_post_settle_chg": clean_d if crosses else raw_d5,
+            "clean_base_date": clean_base_dt if crosses else tail_dates[0],
+        }
+    return {
+        "latest_date": latest_dt,
+        "latest_is_settlement": latest_is_settle,
+        "crosses_settlement": crosses,
+        "settlement_dates_in_win": settle_in_win,
+        "metrics": metrics,
     }
 
 
@@ -1383,6 +1595,7 @@ def summarize_macro_coverage(
         ("txoForeignCallValYi", "外資選擇權 Call/Put", None),
         ("mtxRetailRatio", "小台散戶多空比", None),
         ("tmfRetailRatio", "微台散戶多空比", None),
+        ("retailEqRatio", "大小微台綜合散戶比", None),
         ("pcOiRatio", "選擇權 P/C Ratio", None),
         ("marginBalYi", "大盤融資餘額", None),
         ("twseMaintRatio", "上市融資維持率", None),
@@ -1399,6 +1612,11 @@ def summarize_macro_coverage(
                     v = safe_float((days_map.get(dt) or {}).get(field))
                 if v is not None and v > 0:
                     valid.append(v)
+        elif field == "retailEqRatio":
+            valid = [
+                v for dt in sorted_mac
+                if dt >= TMF_LAUNCH_DATE and (v := compute_retail_eq_metrics(days_map[dt])["retailEqRatio"]) is not None
+            ]
         else:
             valid = [v for dt in sorted_mac if (v := safe_float(days_map[dt].get(field))) is not None]
         latest_val = valid[-1] if valid else None
@@ -1551,6 +1769,8 @@ def _read_json_local_or_raw(local_path: Path | None, raw_url: str, is_gzip: bool
             return json.loads(local_path.read_text(encoding="utf-8"))
         except Exception as exc:
             print(f"[WARN] Failed reading local {local_path}: {exc}")
+    if requests is None:
+        return None
     try:
         resp = requests.get(raw_url, headers=HEADERS, timeout=30)
         if resp.status_code == 200 and resp.content:
@@ -1585,6 +1805,8 @@ def load_lab_history(lab_dir: Path | None) -> tuple[list[str], dict[str, list[li
 
     now = datetime.now(TZ_TW)
     yr, mo = 2019, 1
+    if requests is None:
+        return sorted(days_raw.keys()), days_raw, cols
     session = requests.Session()
     while (yr, mo) <= (now.year, now.month):
         ym = f"{yr:04d}-{mo:02d}"
@@ -1840,14 +2062,120 @@ def summarize_sbl_streak(days_map: dict[str, dict[str, Any]]) -> dict[str, Any]:
     }
 
 
+TEMP_STATE_3_META: dict[str, dict[str, str]] = {
+    "low": {"key": "low", "label": "低檔（冰點/啟動）", "short": "低檔"},
+    "mid": {"key": "mid", "label": "中段（主升）", "short": "中段"},
+    "high": {"key": "high", "label": "高檔（高潮/退潮）", "short": "高檔"},
+}
+
+US_SCENARIO_2D_META: list[tuple[str, str]] = [
+    ("us_surge", "美股大漲"),
+    ("us_flat", "美股震盪"),
+    ("us_drop", "美股大跌"),
+    ("tsm_bleed", "TSM領漲抽血"),
+]
+
+
+def map_temp_state_3(stage: str | None) -> str:
+    """將 5 階段情緒週期歸併為 3 態（低檔：冰點/啟動、中段：主升、高檔：高潮/退潮）。"""
+    st = str(stage or "").strip()
+    if st in ("ice", "startup"):
+        return "low"
+    if st == "main_rally":
+        return "mid"
+    if st in ("climax", "ebb"):
+        return "high"
+    return "mid"
+
+
+def compute_us_window_return(
+    sym_map: dict[str, tuple[float | None, float | None, float | None]],
+    us_dates_in_window: list[str],
+) -> float | None:
+    """計算台股休市期間所有美股交易日（d_prev <= u < d_cur）之幾何累計報酬 (%)。"""
+    if not us_dates_in_window:
+        return None
+    prod = 1.0
+    valid_cnt = 0
+    for u in us_dates_in_window:
+        bar = sym_map.get(u)
+        if bar is None or bar[2] is None:
+            continue
+        prod *= (1.0 + float(bar[2]) / 100.0)
+        valid_cnt += 1
+    if valid_cnt == 0:
+        return None
+    return round((prod - 1.0) * 100.0, 3)
+
+
+def classify_us_scenario_2d(
+    sox_pct: float | None,
+    tsm_pct: float | None,
+    ixic_pct: float | None = None,
+) -> str:
+    """將隔夜（或連假累計）美股表現歸類為 2D 矩陣主情境。"""
+    if tsm_pct is not None and ixic_pct is not None and tsm_pct >= 2.0 and (tsm_pct - ixic_pct) >= 1.0:
+        return "tsm_bleed"
+    if (sox_pct is not None and sox_pct >= 1.5) or (tsm_pct is not None and tsm_pct >= 2.0):
+        return "us_surge"
+    if (sox_pct is not None and sox_pct <= -1.5) or (tsm_pct is not None and tsm_pct <= -2.0):
+        return "us_drop"
+    return "us_flat"
+
+
+def evaluate_premarket_bleed_warning(
+    temp_state_3: str,
+    sox_pct: float | None,
+    tsm_pct: float | None,
+    ixic_pct: float | None = None,
+) -> dict[str, Any]:
+    """判斷是否觸發『高檔＋美股大漲（尤其 TSM ADR 強於大盤）』拉積盤抽血預警。"""
+    tsm_vs_ixic = round(tsm_pct - ixic_pct, 2) if (tsm_pct is not None and ixic_pct is not None) else None
+    is_high = temp_state_3 == "high"
+    us_big_up = (sox_pct is not None and sox_pct >= 1.5) or (tsm_pct is not None and tsm_pct >= 2.0)
+    tsm_outperform = (tsm_pct is not None and tsm_pct >= 2.0) and (tsm_vs_ixic is None or tsm_vs_ixic >= 1.0)
+
+    if is_high and tsm_outperform:
+        diff_txt = f"（領先那指 {tsm_vs_ixic:+.2f}pp）" if tsm_vs_ixic is not None else ""
+        return {
+            "active": True,
+            "level": "danger",
+            "tsm_outperform": True,
+            "tsm_vs_ixic_pct": tsm_vs_ixic,
+            "title": "🚨 慎防拉積盤抽血／昨日漲停開高減碼",
+            "detail": f"台股水溫處高檔（高潮/退潮）且昨夜 TSM ADR 大漲 {tsm_pct:+.2f}%{diff_txt}，易現權值吸金抽血中小型；昨日漲停股開高宜分批減碼落袋，嚴防開高悶殺！",
+        }
+    if is_high and us_big_up:
+        return {
+            "active": True,
+            "level": "warning",
+            "tsm_outperform": False,
+            "tsm_vs_ixic_pct": tsm_vs_ixic,
+            "title": "⚠️ 高檔逢美股大漲：慎防拉積盤抽血／昨日漲停開高減碼",
+            "detail": f"台股水溫已處高檔（高潮/退潮）且美股強攻（費半 {sox_pct:+.2f}%），早盤跳空易伴隨隔日沖與獲利盤調節，昨日漲停開高以減碼控倉為主。",
+        }
+    return {
+        "active": False,
+        "level": "none",
+        "tsm_outperform": bool(tsm_outperform),
+        "tsm_vs_ixic_pct": tsm_vs_ixic,
+        "title": "",
+        "detail": "",
+    }
+
+
 def compute_us_conditional_matrix(
     us_obj: dict[str, Any] | None,
     daily_records: list[dict[str, Any]],
     idx_rows: list[dict[str, Any]],
     latest_us_market: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """以真實 5~6 年美股收盤日線對齊次日台股，計算隔夜美股 × 台股次日條件勝率矩陣。"""
-    empty_out = {"available": False, "us_span": [], "us_days": 0, "matched_tw_days": 0, "buckets": [], "overnight_hint": None}
+    """以真實 6+ 年美股日線對齊台股，採『台股休市期間多日美股幾何累計報酬』計算 1D + 2D(水溫3態×美股) 條件勝率矩陣。"""
+    empty_out = {
+        "available": False, "us_span": [], "us_days": 0, "matched_tw_days": 0,
+        "multi_bar_holiday_days": 0, "skipped_us_holiday_days": 0,
+        "buckets": [], "temp_x_us_matrix": None, "overnight_hint": None,
+    }
     if not isinstance(us_obj, dict) or not isinstance(us_obj.get("data"), dict):
         return empty_out
     udata = us_obj["data"]
@@ -1861,39 +2189,62 @@ def compute_us_conditional_matrix(
 
     sox_m = _sym_map("^SOX")
     tsm_m = _sym_map("TSM")
+    ixic_m = _sym_map("^IXIC")
     vix_m = _sym_map("^VIX")
     us_dates = sorted(sox_m.keys())
     if len(us_dates) < 60:
         return empty_out
 
     matched: list[dict[str, Any]] = []
+    multi_bar_holiday_days = 0
+    skipped_us_holiday_days = 0
     n_tw = len(daily_records)
+    first_us_dt = us_dates[0]
+
     for i in range(1, n_tw):
+        d_prev = daily_records[i - 1]["d"]
         d_tw = daily_records[i]["d"]
         prev_c = safe_float(idx_rows[i - 1].get("c"))
         o = safe_float(idx_rows[i].get("o"))
         c = safe_float(idx_rows[i].get("c"))
         if not prev_c or not o or not c or prev_c <= 0 or o <= 0:
             continue
-        pos = bisect.bisect_left(us_dates, d_tw) - 1
-        if pos < 0:
+        # 嚴格對齊：台股前一日收盤後至當日開盤前之所有美股交易日 [d_prev, d_tw)
+        lo = bisect.bisect_left(us_dates, d_prev)
+        hi = bisect.bisect_left(us_dates, d_tw)
+        u_win = us_dates[lo:hi]
+        if not u_win:
+            if d_prev >= first_us_dt:
+                skipped_us_holiday_days += 1
             continue
-        d_us = us_dates[pos]
-        if (date.fromisoformat(d_tw) - date.fromisoformat(d_us)).days > 5:
+        d_us_last = u_win[-1]
+        if (date.fromisoformat(d_tw) - date.fromisoformat(d_us_last)).days > 5:
             continue
-        sox_pct = sox_m[d_us][2]
-        tsm_pct = tsm_m[d_us][2] if d_us in tsm_m else None
-        vix_c = vix_m[d_us][1] if d_us in vix_m else None
+        sox_pct = compute_us_window_return(sox_m, u_win)
         if sox_pct is None:
             continue
+        if len(u_win) >= 2:
+            multi_bar_holiday_days += 1
+        tsm_pct = compute_us_window_return(tsm_m, u_win)
+        ixic_pct = compute_us_window_return(ixic_m, u_win)
+        vix_c = vix_m[d_us_last][1] if d_us_last in vix_m else None
+
         gap_pct = (o - prev_c) / prev_c * 100.0
         intra_pct = (c - o) / o * 100.0
         close_pct = (c - prev_c) / prev_c * 100.0
+        otc_pct = safe_float(idx_rows[i].get("otc_pct"))
+        otc_vs_taiex = (otc_pct - close_pct) if otc_pct is not None else None
         t1_ret = safe_float(daily_records[i + 1].get("prev_lu_close_ret")) if i + 1 < n_tw else None
         t1_win = safe_float(daily_records[i + 1].get("prev_lu_win_rate")) if i + 1 < n_tw else None
+        # 零前瞻偏誤：盤前 08:30 僅已知前一日（i-1）收盤水溫階段
+        prev_stage = daily_records[i - 1].get("stage")
         matched.append({
-            "sox": sox_pct, "tsm": tsm_pct, "vix": vix_c,
+            "d": d_tw,
+            "us_bars": len(u_win),
+            "temp3": map_temp_state_3(prev_stage),
+            "sox": sox_pct, "tsm": tsm_pct, "ixic": ixic_pct, "vix": vix_c,
             "gap": gap_pct, "intra": intra_pct, "close": close_pct,
+            "otc_vs_taiex": otc_vs_taiex,
             "lu": float(daily_records[i].get("lu") or 0),
             "prev_lu_close": safe_float(daily_records[i].get("prev_lu_close_ret")),
             "prev_lu_stifle": safe_float(daily_records[i].get("prev_lu_stifle_rate")),
@@ -1928,7 +2279,7 @@ def compute_us_conditional_matrix(
         sub = [r for r in matched if pred(r)]
         n = len(sub)
         b_obj = {
-            "key": bkey, "label": label, "n": n,
+            "key": bkey, "label": label, "n": n, "low_sample": n < LOW_SAMPLE_THRESHOLD,
             "avg_gap": _avg([r["gap"] for r in sub]),
             "black_k_rate": round(sum(1 for r in sub if r["intra"] < 0) / n * 100.0, 1) if n else None,
             "fade_1pct_rate": round(sum(1 for r in sub if r["intra"] <= -1.0) / n * 100.0, 1) if n else None,
@@ -1942,10 +2293,61 @@ def compute_us_conditional_matrix(
         buckets.append(b_obj)
         bucket_map[bkey] = b_obj
 
-    # 萃取最新一夜美股行情，匹配歷史勝率桶
-    latest_sox = latest_tsm = latest_vix = None
+    # v2.1 二維「台股水溫 3 態 × 隔夜美股情境」條件勝率矩陣
+    scen_preds = {
+        "us_surge": lambda r: r["sox"] >= 1.5 or (r["tsm"] is not None and r["tsm"] >= 2.0),
+        "us_flat": lambda r: (not (r["sox"] >= 1.5 or (r["tsm"] is not None and r["tsm"] >= 2.0)))
+                             and (not (r["sox"] <= -1.5 or (r["tsm"] is not None and r["tsm"] <= -2.0))),
+        "us_drop": lambda r: r["sox"] <= -1.5 or (r["tsm"] is not None and r["tsm"] <= -2.0),
+        "tsm_bleed": lambda r: r["tsm"] is not None and r["ixic"] is not None and r["tsm"] >= 2.0 and (r["tsm"] - r["ixic"]) >= 1.0,
+    }
+    cells_2d: list[dict[str, Any]] = []
+    cell_2d_map: dict[tuple[str, str], dict[str, Any]] = {}
+    for t3_key in ("low", "mid", "high"):
+        t3_sub = [r for r in matched if r["temp3"] == t3_key]
+        for sc_key, sc_label in US_SCENARIO_2D_META:
+            pred = scen_preds[sc_key]
+            sub = [r for r in t3_sub if pred(r)]
+            n = len(sub)
+            c_obj = {
+                "temp_state": t3_key,
+                "temp_label": TEMP_STATE_3_META[t3_key]["label"],
+                "us_scenario": sc_key,
+                "us_label": sc_label,
+                "n": n,
+                "low_sample": n < LOW_SAMPLE_THRESHOLD,
+                "avg_gap": _avg([r["gap"] for r in sub]),
+                "day_up_rate": round(sum(1 for r in sub if r["close"] > 0) / n * 100.0, 1) if n else None,
+                "black_k_rate": round(sum(1 for r in sub if r["intra"] < 0) / n * 100.0, 1) if n else None,
+                "prev_lu_close": _avg([r["prev_lu_close"] for r in sub if r["prev_lu_close"] is not None]),
+                "prev_lu_stifle": _avg([r["prev_lu_stifle"] for r in sub if r["prev_lu_stifle"] is not None], 1),
+                "otc_vs_taiex": _avg([r["otc_vs_taiex"] for r in sub if r["otc_vs_taiex"] is not None]),
+            }
+            cells_2d.append(c_obj)
+            cell_2d_map[(t3_key, sc_key)] = c_obj
+
+    temp_x_us_matrix = {
+        "low_sample_threshold": LOW_SAMPLE_THRESHOLD,
+        "temp_states": [TEMP_STATE_3_META[k] for k in ("low", "mid", "high")],
+        "us_scenarios": [{"key": k, "label": lbl} for k, lbl in US_SCENARIO_2D_META],
+        "cells": cells_2d,
+    }
+
+    # 萃取最新美股行情（連假若已累積多根美股交易日則採累計報酬）
+    latest_tw_date = daily_records[-1]["d"] if daily_records else ""
+    us_since_tw = [u for u in us_dates if latest_tw_date and u >= latest_tw_date]
+    latest_sox = latest_tsm = latest_ixic = latest_vix = None
     latest_us_date = us_dates[-1]
-    if isinstance(latest_us_market, dict) and isinstance(latest_us_market.get("symbols"), list):
+    us_bars_acc = 1
+
+    if len(us_since_tw) >= 2:
+        latest_sox = compute_us_window_return(sox_m, us_since_tw)
+        latest_tsm = compute_us_window_return(tsm_m, us_since_tw)
+        latest_ixic = compute_us_window_return(ixic_m, us_since_tw)
+        latest_vix = vix_m[us_since_tw[-1]][1] if us_since_tw[-1] in vix_m else None
+        latest_us_date = us_since_tw[-1]
+        us_bars_acc = len(us_since_tw)
+    elif isinstance(latest_us_market, dict) and isinstance(latest_us_market.get("symbols"), list):
         for s in latest_us_market["symbols"]:
             if not isinstance(s, dict):
                 continue
@@ -1954,14 +2356,19 @@ def compute_us_conditional_matrix(
                 latest_sox = safe_float(s.get("changePct"))
             elif sym == "TSM":
                 latest_tsm = safe_float(s.get("changePct"))
+            elif sym == "^IXIC":
+                latest_ixic = safe_float(s.get("changePct"))
             elif sym == "^VIX":
                 latest_vix = safe_float(s.get("price"))
         if latest_us_market.get("updated_at"):
             latest_us_date = str(latest_us_market["updated_at"])[:10]
+
     if latest_sox is None:
         latest_sox = sox_m[us_dates[-1]][2]
     if latest_tsm is None and us_dates[-1] in tsm_m:
         latest_tsm = tsm_m[us_dates[-1]][2]
+    if latest_ixic is None and us_dates[-1] in ixic_m:
+        latest_ixic = ixic_m[us_dates[-1]][2]
     if latest_vix is None and us_dates[-1] in vix_m:
         latest_vix = vix_m[us_dates[-1]][1]
 
@@ -1989,31 +2396,44 @@ def compute_us_conditional_matrix(
         elif latest_sox >= 1.0:
             hint_key, sev = "sox_up_10", "bull"
 
+    latest_temp3 = map_temp_state_3(daily_records[-1].get("stage") if daily_records else None)
+    latest_us_scen = classify_us_scenario_2d(latest_sox, latest_tsm, latest_ixic)
+    matched_2d = cell_2d_map.get((latest_temp3, latest_us_scen))
+    bleed_warn = evaluate_premarket_bleed_warning(latest_temp3, latest_sox, latest_tsm, latest_ixic)
+
     hb = bucket_map.get(hint_key) or bucket_map["baseline"]
+    acc_prefix = f"休市累計 {us_bars_acc} 日美股" if us_bars_acc >= 2 else "昨夜美股"
     if hint_key == "sox_dn2_vix_hi25":
-        h_summary = f"昨夜費半急殺＋恐慌飆高：歷史樣本 {hb['n']} 日中開低收黑率 {hb['black_k_rate']}%、全日收紅僅 {hb['day_up_rate']}%，早盤勿急接刀，只盯逆勢活口。"
+        h_summary = f"{acc_prefix}費半急殺＋恐慌飆高：歷史樣本 {hb['n']} 日中開低收黑率 {hb['black_k_rate']}%、全日收紅僅 {hb['day_up_rate']}%，早盤勿急接刀，只盯逆勢活口。"
     elif hint_key in ("sox_up_25", "sox_up2_vix_lo20", "tsm_up_30"):
-        h_summary = f"昨夜美股強攻：歷史樣本 {hb['n']} 日中全日收紅率 {hb['day_up_rate']}%（收黑 {hb['black_k_rate']}%），唯昨漲停股開高宜留意隔日沖獲利調節。"
+        h_summary = f"{acc_prefix}強攻：歷史樣本 {hb['n']} 日中全日收紅率 {hb['day_up_rate']}%（收黑 {hb['black_k_rate']}%），唯昨漲停股開高宜留意隔日沖獲利調節。"
     elif hint_key in ("sox_dn_25", "sox_dn2_vix_lo20", "tsm_dn_30", "vix_high_25"):
-        h_summary = f"昨夜美股偏弱：歷史樣本 {hb['n']} 日中開低收黑率 {hb['black_k_rate']}%、打板 T+1 勝率 {hb['t1_lu_win_rate']}%，宜嚴控追高部位。"
+        h_summary = f"{acc_prefix}偏弱：歷史樣本 {hb['n']} 日中開低收黑率 {hb['black_k_rate']}%、打板 T+1 勝率 {hb['t1_lu_win_rate']}%，宜嚴控追高部位。"
     else:
-        h_summary = f"昨夜美股波動溫和：歷史樣本 {hb['n']} 日中大盤收黑率 {hb['black_k_rate']}%、全日收紅 {hb['day_up_rate']}%，盤面回歸台股自身主線與籌碼。"
+        h_summary = f"{acc_prefix}波動溫和：歷史樣本 {hb['n']} 日中大盤收黑率 {hb['black_k_rate']}%、全日收紅 {hb['day_up_rate']}%，盤面回歸台股自身主線與籌碼。"
 
     return {
         "available": True,
+        "alignment_mode": "cumulative_holiday_window",
         "us_span": [us_dates[0], us_dates[-1]],
         "us_days": len(us_dates),
         "matched_tw_days": len(matched),
+        "multi_bar_holiday_days": multi_bar_holiday_days,
+        "skipped_us_holiday_days": skipped_us_holiday_days,
         "buckets": buckets,
+        "temp_x_us_matrix": temp_x_us_matrix,
         "overnight_hint": {
             "bucket_key": hint_key,
             "label": hb["label"],
             "severity": sev,
             "us_date": latest_us_date,
+            "us_bars_accumulated": us_bars_acc,
             "sox_pct": safe_round(latest_sox, 2),
             "tsm_pct": safe_round(latest_tsm, 2),
+            "ixic_pct": safe_round(latest_ixic, 2),
             "vix": safe_round(latest_vix, 2),
             "n": hb["n"],
+            "low_sample": hb["low_sample"],
             "avg_gap": hb["avg_gap"],
             "black_k_rate": hb["black_k_rate"],
             "fade_1pct_rate": hb["fade_1pct_rate"],
@@ -2022,6 +2442,11 @@ def compute_us_conditional_matrix(
             "prev_lu_stifle": hb["prev_lu_stifle"],
             "t1_lu_ret": hb["t1_lu_ret"],
             "t1_lu_win_rate": hb["t1_lu_win_rate"],
+            "temp_state_3": latest_temp3,
+            "temp_state_label": TEMP_STATE_3_META[latest_temp3]["label"],
+            "us_scenario_2d": latest_us_scen,
+            "matched_2d_cell": matched_2d,
+            "bleed_warning": bleed_warn,
             "summary": h_summary,
         },
     }
@@ -2067,10 +2492,10 @@ def compute_vip_lu_premium_compare(
         arr = groups[gkey]
         n = len(arr)
         if n == 0:
-            out.append({"key": gkey, "label": glabel, "n": 0, "open_prem": None, "close_ret": None, "win_rate": None, "stifle_rate": None, "cont_lu_rate": None})
+            out.append({"key": gkey, "label": glabel, "n": 0, "low_sample": True, "open_prem": None, "close_ret": None, "win_rate": None, "stifle_rate": None, "cont_lu_rate": None})
         else:
             out.append({
-                "key": gkey, "label": glabel, "n": n,
+                "key": gkey, "label": glabel, "n": n, "low_sample": n < LOW_SAMPLE_THRESHOLD,
                 "open_prem": round(sum(x[0] for x in arr) / n, 2),
                 "close_ret": round(sum(x[1] for x in arr) / n, 2),
                 "win_rate": round(sum(1 for x in arr if x[2]) / n * 100.0, 1),
@@ -2078,6 +2503,214 @@ def compute_vip_lu_premium_compare(
                 "cont_lu_rate": round(sum(1 for x in arr if x[4]) / n * 100.0, 1),
             })
     return out
+
+
+# ── v2.1 官方 TWSE/TPEx 注意股與處置股解析與降級抓取（免費官方 OpenAPI/RWD）──
+def parse_roc_date_to_iso(raw: Any) -> str | None:
+    """解析民國日期（115/12/28、115.12.28、1151228）或西元日期（2026-12-28、20261228）。"""
+    if not raw:
+        return None
+    s = str(raw).strip()
+    if re.fullmatch(r"\d{8}", s):
+        yr, mo, dy = int(s[:4]), int(s[4:6]), int(s[6:8])
+    elif re.fullmatch(r"\d{7}", s):
+        yr, mo, dy = int(s[:3]) + 1911, int(s[3:5]), int(s[5:7])
+    else:
+        m = re.match(r"^(\d{2,4})[/\-\.](\d{1,2})[/\-\.](\d{1,2})$", s)
+        if not m:
+            return None
+        yr, mo, dy = int(m.group(1)), int(m.group(2)), int(m.group(3))
+        if yr < 1911:
+            yr += 1911
+    try:
+        return date(yr, mo, dy).isoformat()
+    except ValueError:
+        return None
+
+
+def parse_disposal_period(raw_period: Any) -> tuple[str | None, str | None]:
+    """解析處置起迄期間（例：115/12/21～115/12/30、1151221~1151228、1151224~1151231｜連續3日）。"""
+    if not raw_period:
+        return None, None
+    s = str(raw_period).strip()
+    m = re.search(r"(\d{2,4}[/\-\.]?\d{1,2}[/\-\.]?\d{1,2})\s*[～~\-至]+\s*(\d{2,4}[/\-\.]?\d{1,2}[/\-\.]?\d{1,2})", s)
+    if not m:
+        return None, None
+    return parse_roc_date_to_iso(m.group(1)), parse_roc_date_to_iso(m.group(2))
+
+
+def classify_disposal_state(start_iso: str | None, end_iso: str | None, trade_date_iso: str) -> str | None:
+    """依基準交易日判讀處置狀態：release（明日出關）、active（處置中）、enter（明日進處置）。"""
+    if not trade_date_iso or not end_iso:
+        return None
+    if end_iso < trade_date_iso:
+        return None
+    if end_iso == trade_date_iso:
+        return "release"
+    if start_iso and start_iso > trade_date_iso:
+        return "enter"
+    return "active"
+
+
+def _merge_disposal_entry(
+    dst_map: dict[str, dict[str, Any]],
+    code: str,
+    start_iso: str | None,
+    end_iso: str | None,
+    trade_date_iso: str,
+) -> None:
+    c = str(code or "").strip()
+    if not c or c.startswith("00") or len(c) > 6:
+        return
+    dp_state = classify_disposal_state(start_iso, end_iso, trade_date_iso)
+    if not dp_state:
+        return
+    rec = dst_map.setdefault(c, {})
+    prio = {"active": 3, "release": 2, "enter": 1}
+    cur_p = prio.get(rec.get("dp") or "", 0)
+    if prio.get(dp_state, 0) >= cur_p:
+        rec["dp"] = dp_state
+        if end_iso:
+            rec["dp_end"] = end_iso[5:].replace("-", "/")
+
+
+def fetch_notice_disposal_map(
+    trade_date_iso: str,
+    screener_meta: dict[str, dict[str, Any]] | None = None,
+    live_fetch: bool = True,
+) -> tuple[dict[str, dict[str, Any]], dict[str, Any]]:
+    """串接免費官方 TWSE/TPEx 注意股與處置股端點（單點失敗自動降級不阻斷主排程，並融合主站 stocks.json）。"""
+    out: dict[str, dict[str, Any]] = {}
+    status: dict[str, Any] = {
+        "twse_notice_ok": False, "twse_punish_ok": False,
+        "tpex_notice_ok": False, "tpex_punish_ok": False,
+        "fallback_used": False, "notice_count": 0, "disposal_count": 0, "release_tomorrow_count": 0,
+    }
+
+    if live_fetch and trade_date_iso and requests is not None:
+        session = requests.Session()
+        ymd = trade_date_iso.replace("-", "")
+        start_25 = (date.fromisoformat(trade_date_iso) - timedelta(days=25)).strftime("%Y%m%d")
+
+        def _get(url: str, params: dict[str, str] | None = None) -> Any | None:
+            try:
+                r = session.get(url, params=params, headers=HEADERS, timeout=12)
+                if r.status_code == 200 and r.content:
+                    return r.json()
+            except Exception as exc:
+                print(f"[WARN] Notice/Disposal GET {url} failed: {type(exc).__name__}")
+            return None
+
+        # 1. TWSE 注意股（RWD 依日期查詢最精準，OpenAPI 備援並過濾空白占位列）
+        tw_n = _get(TWSE_NOTICE_RWD_URL, {"response": "json", "startDate": ymd, "endDate": ymd})
+        if isinstance(tw_n, dict) and tw_n.get("stat") == "OK":
+            status["twse_notice_ok"] = True
+            for row in tw_n.get("data") or []:
+                if isinstance(row, list) and len(row) >= 2:
+                    c = str(row[1]).strip()
+                    if c and not c.startswith("00") and len(c) <= 6:
+                        out.setdefault(c, {})["nt"] = 1
+        else:
+            tw_no = _get(TWSE_NOTICE_OPENAPI_URL)
+            if isinstance(tw_no, list):
+                status["twse_notice_ok"] = True
+                for item in tw_no:
+                    if not isinstance(item, dict):
+                        continue
+                    c = str(item.get("Code") or "").strip()
+                    dt_i = parse_roc_date_to_iso(item.get("Date"))
+                    if c and not c.startswith("00") and len(c) <= 6 and (not dt_i or dt_i == trade_date_iso):
+                        out.setdefault(c, {})["nt"] = 1
+
+        # 2. TWSE 處置股（RWD 近 25 日 + OpenAPI 補齊最新）
+        tw_p = _get(TWSE_PUNISH_RWD_URL, {"response": "json", "startDate": start_25, "endDate": ymd})
+        if isinstance(tw_p, dict) and tw_p.get("stat") == "OK":
+            status["twse_punish_ok"] = True
+            for row in tw_p.get("data") or []:
+                if isinstance(row, list) and len(row) >= 7:
+                    s_iso, e_iso = parse_disposal_period(row[6])
+                    _merge_disposal_entry(out, str(row[2]), s_iso, e_iso, trade_date_iso)
+        tw_po = _get(TWSE_PUNISH_OPENAPI_URL)
+        if isinstance(tw_po, list):
+            status["twse_punish_ok"] = True
+            for item in tw_po:
+                if not isinstance(item, dict):
+                    continue
+                s_iso, e_iso = parse_disposal_period(item.get("DispositionPeriod"))
+                _merge_disposal_entry(out, str(item.get("Code") or ""), s_iso, e_iso, trade_date_iso)
+
+        # 3. TPEx 注意股 OpenAPI（過濾最新交易日或基準交易日）
+        tp_n = _get(TPEX_NOTICE_OPENAPI_URL)
+        if isinstance(tp_n, list):
+            status["tpex_notice_ok"] = True
+            parsed_rows: list[tuple[str, str]] = []
+            for item in tp_n:
+                if not isinstance(item, dict):
+                    continue
+                c = str(item.get("SecuritiesCompanyCode") or "").strip()
+                dt_i = parse_roc_date_to_iso(item.get("Date"))
+                if c and not c.startswith("00") and len(c) <= 6 and dt_i and dt_i <= trade_date_iso:
+                    parsed_rows.append((dt_i, c))
+            if parsed_rows:
+                target_dt = trade_date_iso if any(d == trade_date_iso for d, _ in parsed_rows) else max(d for d, _ in parsed_rows)
+                for d_i, c in parsed_rows:
+                    if d_i == target_dt:
+                        out.setdefault(c, {})["nt"] = 1
+
+        # 4. TPEx 處置股 OpenAPI
+        tp_p = _get(TPEX_PUNISH_OPENAPI_URL)
+        if isinstance(tp_p, list):
+            status["tpex_punish_ok"] = True
+            for item in tp_p:
+                if not isinstance(item, dict):
+                    continue
+                s_iso, e_iso = parse_disposal_period(item.get("DispositionPeriod"))
+                _merge_disposal_entry(out, str(item.get("SecuritiesCompanyCode") or ""), s_iso, e_iso, trade_date_iso)
+
+    # 降級／補齊：融合主站 stocks.json 之 isNotice / isDisposal / disposalInfo（不覆蓋已從官方 API 取得之更精準日期）
+    if screener_meta:
+        any_failed = not (status["twse_notice_ok"] and status["twse_punish_ok"] and status["tpex_notice_ok"] and status["tpex_punish_ok"])
+        if any_failed:
+            status["fallback_used"] = True
+        for code, sm in screener_meta.items():
+            if not isinstance(sm, dict) or code.startswith("00"):
+                continue
+            if sm.get("isNotice"):
+                out.setdefault(code, {})["nt"] = 1
+            if sm.get("isDisposal"):
+                s_iso, e_iso = parse_disposal_period(sm.get("disposalInfo"))
+                if s_iso or e_iso:
+                    _merge_disposal_entry(out, code, s_iso, e_iso, trade_date_iso)
+                elif "dp" not in out.get(code, {}):
+                    out.setdefault(code, {})["dp"] = "active"
+
+    status["notice_count"] = sum(1 for v in out.values() if v.get("nt"))
+    status["disposal_count"] = sum(1 for v in out.values() if v.get("dp") in ("active", "enter"))
+    status["release_tomorrow_count"] = sum(1 for v in out.values() if v.get("dp") == "release")
+    return out, status
+
+
+def attach_notice_disposal_tags(
+    items: list[dict[str, Any]],
+    nd_map: dict[str, dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """掛載精簡注意／處置微標籤：nt=1（[注意]）、dp='active'([處置中])/'release'([明日出關])/'enter'([明日處置])、dp_end。"""
+    if not nd_map:
+        return items
+    for it in items:
+        code = str(it.get("code") or "").strip()
+        info = nd_map.get(code)
+        if not info:
+            continue
+        if info.get("nt"):
+            it["nt"] = 1
+        if info.get("dp"):
+            it["dp"] = info["dp"]
+            if info.get("dp_end"):
+                it["dp_end"] = info["dp_end"]
+            if info["dp"] in ("active", "release"):
+                it["is_disposal"] = True
+    return items
 
 
 def _slim_leader(cand: dict[str, Any]) -> dict[str, Any]:
@@ -2182,6 +2815,111 @@ def compute_subthemes_payload(
     return payload, meta
 
 
+def compute_loss_bleed_turnaround(daily_records: list[dict[str, Any]]) -> dict[str, Any]:
+    """v2.1 主升轉折領先指標：昨日炸板修復率與昨日跌停反核率（6.3 年回算，衡量虧錢效應是否止血）。"""
+    if not daily_records:
+        return {
+            "today": {}, "ma5": {}, "avg20": {}, "hist_baseline": {},
+            "ice_to_startup_avg": {"n": 0, "low_sample": True, "broken_repair_rate": None, "ld_antinuke_rate": None},
+            "bleed_state": "healing", "bleed_label": "⏳ 資料累積中", "hint": "歷史資料不足。",
+        }
+
+    def _agg_window(recs: list[dict[str, Any]]) -> dict[str, Any]:
+        br_days = [r for r in recs if (r.get("prev_broken_n") or 0) > 0 and r.get("broken_repair_rate") is not None]
+        ld_days = [r for r in recs if (r.get("prev_ld_n") or 0) > 0 and r.get("ld_antinuke_rate") is not None]
+        br_tot_n = sum(int(r.get("prev_broken_n") or 0) for r in br_days)
+        br_tot_ok = sum(int(r.get("prev_broken_repair_cnt") or 0) for r in br_days)
+        ld_tot_n = sum(int(r.get("prev_ld_n") or 0) for r in ld_days)
+        ld_tot_ok = sum(int(r.get("prev_ld_antinuke_cnt") or 0) for r in ld_days)
+        # 每日等權平均（與階段校準一致）並保留樣本數
+        br_rate_eq = round(sum(float(r["broken_repair_rate"]) for r in br_days) / len(br_days), 1) if br_days else None
+        br_ret_eq = round(sum(float(r["broken_repair_ret"]) for r in br_days if r.get("broken_repair_ret") is not None) / len(br_days), 2) if br_days else None
+        ld_rate_eq = round(sum(float(r["ld_antinuke_rate"]) for r in ld_days) / len(ld_days), 1) if ld_days else None
+        ld_ret_eq = round(sum(float(r["ld_antinuke_ret"]) for r in ld_days if r.get("ld_antinuke_ret") is not None) / len(ld_days), 2) if ld_days else None
+        return {
+            "days": len(recs),
+            "broken_days": len(br_days),
+            "broken_n": br_tot_n,
+            "broken_repair_cnt": br_tot_ok,
+            "broken_repair_rate": br_rate_eq,
+            "broken_repair_ret": br_ret_eq,
+            "ld_days": len(ld_days),
+            "ld_n": ld_tot_n,
+            "ld_antinuke_cnt": ld_tot_ok,
+            "ld_antinuke_rate": ld_rate_eq,
+            "ld_antinuke_ret": ld_ret_eq,
+        }
+
+    lt = daily_records[-1]
+    today = {
+        "d": lt.get("d"),
+        "prev_broken_n": int(lt.get("prev_broken_n") or 0),
+        "broken_repair_cnt": int(lt.get("prev_broken_repair_cnt") or 0),
+        "broken_repair_rate": lt.get("broken_repair_rate"),
+        "broken_repair_ret": lt.get("broken_repair_ret"),
+        "prev_ld_n": int(lt.get("prev_ld_n") or 0),
+        "ld_antinuke_cnt": int(lt.get("prev_ld_antinuke_cnt") or 0),
+        "ld_antinuke_rate": lt.get("ld_antinuke_rate"),
+        "ld_antinuke_ret": lt.get("ld_antinuke_ret"),
+    }
+    ma5 = _agg_window(daily_records[-5:])
+    avg20 = _agg_window(daily_records[-20:])
+    hist_slice = daily_records[20:] if len(daily_records) > 25 else daily_records
+    hist_base = _agg_window(hist_slice)
+
+    # 冰點轉啟動（前一日為 ice，當日轉為 startup/main_rally）之歷史修復率對照
+    turn_recs = []
+    for i in range(max(1, 20 if len(daily_records) > 25 else 1), len(daily_records)):
+        if daily_records[i - 1].get("stage") == "ice" and daily_records[i].get("stage") in ("startup", "main_rally"):
+            turn_recs.append(daily_records[i])
+    turn_agg = _agg_window(turn_recs)
+    ice_to_startup = {
+        "n": len(turn_recs),
+        "low_sample": len(turn_recs) < LOW_SAMPLE_THRESHOLD,
+        "broken_repair_rate": turn_agg["broken_repair_rate"],
+        "broken_repair_ret": turn_agg["broken_repair_ret"],
+        "ld_antinuke_rate": turn_agg["ld_antinuke_rate"],
+        "ld_antinuke_ret": turn_agg["ld_antinuke_ret"],
+    }
+
+    br5 = ma5["broken_repair_rate"]
+    ld5 = ma5["ld_antinuke_rate"]
+    base_br = hist_base["broken_repair_rate"] or 45.0
+    base_ld = hist_base["ld_antinuke_rate"] or 45.0
+
+    br_ok = br5 is not None and br5 >= max(50.0, base_br + 3.0)
+    ld_ok = ld5 is None or ld5 >= max(50.0, base_ld + 3.0)
+    br_bad = br5 is not None and br5 < min(38.0, base_br - 6.0)
+    ld_bad = ld5 is not None and ma5["ld_n"] >= 3 and ld5 < min(35.0, base_ld - 8.0)
+
+    if br_ok and ld_ok:
+        bleed_state = "stopped"
+        bleed_label = "🩹 虧錢止血・轉折浮現"
+        hint = f"近 5 日炸板修復率 {br5:.1f}%（歷史均值 {base_br:.1f}%），昨日套牢盤願意承接反包，虧錢效應顯著止血，利於情緒續攻或由冰點轉啟動。"
+    elif br_bad or ld_bad:
+        bleed_state = "bleeding"
+        bleed_label = "🩸 虧錢擴散・慎防核殺"
+        br_txt = f"{br5:.1f}%" if br5 is not None else "—"
+        ld_txt = f"{ld5:.1f}%" if ld5 is not None else "—"
+        hint = f"近 5 日炸板修復僅 {br_txt}、跌停反核 {ld_txt}，昨日失手籌碼持續遭補刀，虧錢效應尚未止血，冰點區勿過早左側重倉抄底。"
+    else:
+        bleed_state = "healing"
+        bleed_label = "⏳ 虧錢收斂・分歧觀察"
+        br_txt = f"{br5:.1f}%" if br5 is not None else "—"
+        hint = f"近 5 日炸板修復率 {br_txt}（6 年均值 {base_br:.1f}%），短線虧錢效應處於中性整理，宜搭配主線集中度與隔日沖壓力擇強試單。"
+
+    return {
+        "today": today,
+        "ma5": ma5,
+        "avg20": avg20,
+        "hist_baseline": hist_base,
+        "ice_to_startup_avg": ice_to_startup,
+        "bleed_state": bleed_state,
+        "bleed_label": bleed_label,
+        "hint": hint,
+    }
+
+
 # ── 主建置流程 ───────────────────────────────────────────────────────────────
 def build_pulse(
     lab_dir: Path | None,
@@ -2190,6 +2928,7 @@ def build_pulse(
     out_dir: Path,
     fund_dir: Path | None = None,
     us_file: Path | None = None,
+    live_notice_fetch: bool = True,
 ) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
     print("[INFO] Loading sister datasets...")
     dates, days_raw, cols = load_lab_history(lab_dir)
@@ -2290,6 +3029,8 @@ def build_pulse(
     adj_close_hist: dict[str, list[float]] = {}
     streak_map: dict[str, int] = {}
     prev_lu_codes: set[str] = set()
+    prev_broken_codes: set[str] = set()
+    prev_ld_codes: set[str] = set()
     prev_high_board_codes: set[str] = set()
 
     adl_all = adl_twse = adl_otc = 0
@@ -2351,6 +3092,8 @@ def build_pulse(
         prev_lu_cnt = len(prev_lu_codes)
         lu_cnt = ld_cnt = broken_cnt = one_word_cnt = 0
         cur_lu_codes: set[str] = set()
+        cur_broken_codes: set[str] = set()
+        cur_ld_codes: set[str] = set()
         cur_high_board_codes: set[str] = set()
         new_streak_map: dict[str, int] = {}
         raw_max_st = 0
@@ -2359,6 +3102,10 @@ def build_pulse(
         prev_lu_open_prems: list[float] = []
         prev_lu_close_rets: list[float] = []
         prev_lu_wins = prev_lu_stifles = 0
+        prev_broken_rets: list[float] = []
+        prev_broken_repair_cnt = 0
+        prev_ld_rets: list[float] = []
+        prev_ld_antinuke_cnt = 0
 
         promo_1to2_base = promo_1to2_hit = 0
         promo_2to3_base = promo_2to3_hit = 0
@@ -2498,8 +3245,19 @@ def build_pulse(
                             cur_high_board_codes.add(code)
                     elif status["broken_board"]:
                         broken_cnt += 1
+                        cur_broken_codes.add(code)
                     if status["limit_down"]:
                         ld_cnt += 1
+                        cur_ld_codes.add(code)
+
+                    if code in prev_broken_codes and abs(pct_for_broad) <= 10.5:
+                        prev_broken_rets.append(pct_for_broad)
+                        if pct_for_broad > 0.0:
+                            prev_broken_repair_cnt += 1
+                    if code in prev_ld_codes and abs(pct_for_broad) <= 10.5:
+                        prev_ld_rets.append(pct_for_broad)
+                        if pct_for_broad > 0.0:
+                            prev_ld_antinuke_cnt += 1
 
                     # 資金風格偏好統計（近 20 日）
                     if d_idx >= cap_style_start_idx and (is_lu_cur or pct_for_broad >= 3.0):
@@ -2621,12 +3379,15 @@ def build_pulse(
                 is_br_now = bool(status and status["broken_board"])
                 is_ow_now = bool(status and status["one_word_up"])
                 pct_show = pct_for_broad if pct_for_broad is not None else ((c - prev_c) / prev_c * 100.0 if prev_c > 0 else 0.0)
+                amp_base = lim_ref if (lim_ref and lim_ref > 0) else (prev_c if prev_c > 0 else o)
+                amp_pct = round((h - l) / amp_base * 100.0, 2) if (amp_base and amp_base > 0 and h >= l) else None
                 sm = screener_meta.get(code) or {}
                 rs_val = int(sm["rsRating"]) if sm.get("rsRating") is not None else None
                 inst_yi_stock = inst_lots * 1000.0 * c / 1e8
 
                 latest_day_stock_stats[code] = {
                     "name": name, "sector": sec or "未分類", "close": c, "pct": pct_show,
+                    "vol": vol, "amplitude_pct": amp_pct,
                     "turnover_yi": tv_yi, "is_lu": is_lu_now, "is_broken": is_br_now, "inst_yi": inst_yi_stock,
                 }
                 cand_obj = {
@@ -2724,6 +3485,13 @@ def build_pulse(
         prev_lu_win_rate = round(prev_lu_wins / prev_lu_n * 100.0, 1) if prev_lu_n > 0 else None
         prev_lu_stifle_rate = round(prev_lu_stifles / prev_lu_n * 100.0, 1) if prev_lu_n > 0 else None
 
+        prev_broken_n = len(prev_broken_rets)
+        broken_repair_rate = round(prev_broken_repair_cnt / prev_broken_n * 100.0, 1) if prev_broken_n > 0 else None
+        broken_repair_ret = round(sum(prev_broken_rets) / prev_broken_n, 2) if prev_broken_n > 0 else None
+        prev_ld_n = len(prev_ld_rets)
+        ld_antinuke_rate = round(prev_ld_antinuke_cnt / prev_ld_n * 100.0, 1) if prev_ld_n > 0 else None
+        ld_antinuke_ret = round(sum(prev_ld_rets) / prev_ld_n, 2) if prev_ld_n > 0 else None
+
         eff_max_streak = liq_max_st if liq_max_st > 0 else raw_max_st
         max_streak_fallback = (liq_max_st == 0 and raw_max_st > 0)
         promo_1to2_rate = round(promo_1to2_hit / promo_1to2_base * 100.0, 1) if promo_1to2_base > 0 else None
@@ -2766,7 +3534,12 @@ def build_pulse(
             "promo_3plus_hit": promo_3plus_hit, "promo_3plus_base": promo_3plus_base, "promo_3plus_rate": promo_3plus_rate,
             "prev_lu_n": prev_lu_n, "prev_lu_open_prem": prev_lu_open_prem,
             "prev_lu_close_ret": prev_lu_close_ret, "prev_lu_win_rate": prev_lu_win_rate,
-            "prev_lu_stifle_rate": prev_lu_stifle_rate, "temp": temp, "temp_breakdown": breakdown,
+            "prev_lu_stifle_rate": prev_lu_stifle_rate,
+            "prev_broken_n": prev_broken_n, "prev_broken_repair_cnt": prev_broken_repair_cnt,
+            "broken_repair_rate": broken_repair_rate, "broken_repair_ret": broken_repair_ret,
+            "prev_ld_n": prev_ld_n, "prev_ld_antinuke_cnt": prev_ld_antinuke_cnt,
+            "ld_antinuke_rate": ld_antinuke_rate, "ld_antinuke_ret": ld_antinuke_ret,
+            "temp": temp, "temp_breakdown": breakdown,
             "pct_ma5": pct_ma5_all, "pct_ma20": pct_ma20_all, "pct_ma60": pct_ma60_all,
             "twse_ma5": _pct(b_twse["ma5_n"], b_twse["ma5_d"]), "twse_ma20": _pct(b_twse["ma20_n"], b_twse["ma20_d"]), "twse_ma60": _pct(b_twse["ma60_n"], b_twse["ma60_d"]),
             "otc_ma5": _pct(b_otc["ma5_n"], b_otc["ma5_d"]), "otc_ma20": _pct(b_otc["ma20_n"], b_otc["ma20_d"]), "otc_ma60": _pct(b_otc["ma60_n"], b_otc["ma60_d"]),
@@ -2779,6 +3552,8 @@ def build_pulse(
             "margin_lots_chg": int(round(margin_lots_chg)),
         })
         prev_lu_codes = cur_lu_codes
+        prev_broken_codes = cur_broken_codes
+        prev_ld_codes = cur_ld_codes
         prev_high_board_codes = cur_high_board_codes
         streak_map = new_streak_map
 
@@ -2898,18 +3673,36 @@ def build_pulse(
         for sk in ("main_rally", "climax")
     }
 
-    # ── 動能微結構 2.0：高標核按鈕、完整連板晉級漏斗、資金風格偏好 ──
+    # ── 動能微結構 2.1：高標核按鈕（含注意/處置標籤）、完整連板晉級漏斗、資金風格偏好、虧錢效應止血 ──
+    latest_dt = dates[-1]
+    nd_map, nd_status = fetch_notice_disposal_map(latest_dt, screener_meta, live_fetch=live_notice_fetch)
+
     hb_today = hb_hist[-1] if hb_hist else {"base": 0, "cont": 0, "mild": 0, "nuke": 0, "nuke_codes": []}
     hb_20 = hb_hist[-20:]
     hb20_base = sum(x["base"] for x in hb_20)
     hb20_cont = sum(x["cont"] for x in hb_20)
     hb20_nuke = sum(x["nuke"] for x in hb_20)
+    today_hb_raw = [
+        {
+            "code": x["code"], "name": x["name"], "streak": x["streak"],
+            "turnover_yi": x["turnover_yi"], "one_word": x["one_word"], "is_liquid": x["is_liquid"],
+        }
+        for x in latest_streak_raw if x["streak"] >= 3
+    ]
+    today_hb_raw.sort(key=lambda x: (-x["streak"], -x["turnover_yi"]))
+    today_high_board_watch = attach_notice_disposal_tags(today_hb_raw[:8], nd_map)
+    today_nuke_items = attach_notice_disposal_tags(
+        [{"code": c, "name": (latest_day_stock_stats.get(c) or {}).get("name", "")} for c in hb_today["nuke_codes"][:5]],
+        nd_map,
+    )
     high_board_nuke = {
         "today_base": hb_today["base"],
         "today_cont_cnt": hb_today["cont"],
         "today_mild_cnt": hb_today["mild"],
         "today_nuke_cnt": hb_today["nuke"],
         "today_nuke_codes": hb_today["nuke_codes"][:5],
+        "today_nuke_items": today_nuke_items,
+        "today_high_board_watch": today_high_board_watch,
         "alert": hb_today["nuke"] >= 2,
         "avg20_base": hb20_base,
         "avg20_nuke_rate": round(hb20_nuke / hb20_base * 100.0, 1) if hb20_base > 0 else None,
@@ -2954,20 +3747,22 @@ def build_pulse(
         return {"lu_by_price": _share(lpx), "tv_by_price": _share(tpx), "lu_by_tv": _share(ltv), "tv_by_tv": _share(ttv)}
 
     capital_style = {"d5": _agg_style(cap_style_hist[-5:]), "d20": _agg_style(cap_style_hist[-20:])}
+    loss_bleed_turnaround = compute_loss_bleed_turnaround(daily_records)
     microstructure = {
         "high_board_nuke": high_board_nuke,
         "promotion_funnel": promotion_funnel,
         "capital_style": capital_style,
+        "loss_bleed_turnaround": loss_bleed_turnaround,
     }
 
     # ── 6 年歷史相似盤勢鏡像（Historical Twins v2.0）──
     historical_twins = compute_historical_twins(daily_records, sig_t1_obs, sig_t3_obs, sig_t5_obs, exclude_recent_days=20, top_k=5)
 
-    # ── 美股隔夜 × 台股次日 5~6 年條件勝率矩陣 ──
+    # ── 美股隔夜 × 台股次日 5~6 年條件勝率矩陣（v2.1 連假累計＋水溫 3 態二維）──
     us_cond_matrix = compute_us_conditional_matrix(us_obj, daily_records, idx_rows, macro_raw.get("us_market"))
 
-    # ── VIP 27 家分點溫度計 + 留倉 + 純 14 家高危倒貨 Top 10 + 鎖漲溢價對照 ──
-    print("[INFO] Aggregating 27 VIP brokers (pure-14 isolation & LU premium compare)...")
+    # ── VIP 27 家分點溫度計 + 留倉 + 純 14 家高危倒貨雙級分層 Top 10 + 鎖漲溢價對照 ──
+    print("[INFO] Aggregating 27 VIP brokers (pure-14 dual-tier dump & LU premium compare)...")
     vip_data = aggregate_vip_brokers(
         merged_brokers, vip_price_lookup, fallback_prices, code_to_sector,
         lu_codes_by_date=lu_codes_by_date, latest_day_stock_stats=latest_day_stock_stats,
@@ -2977,6 +3772,7 @@ def build_pulse(
     lu_stock_factions = vip_data.pop("lu_stock_factions", {})
     vip_data["lu_premium_compare"] = compute_vip_lu_premium_compare(lu_stock_factions, lu_next_day_obs)
     attach_fundamental_tags(vip_data.get("dump_watchlist") or [], fund_map)
+    attach_notice_disposal_tags(vip_data.get("dump_watchlist") or [], nd_map)
     vip_series_keys = (
         "d", "foreign_net", "swing_net", "daytrade_net",
         "foreign_heavy", "swing_heavy", "daytrade_pure_heavy",
@@ -3020,7 +3816,7 @@ def build_pulse(
         sd = latest_sector_stats[sec]
         cands = sd["candidates"]
         cands.sort(key=lambda x: (1 if x["is_lu"] else 0, x["streak"], x["pct"], x["turnover_yi"]), reverse=True)
-        leaders = attach_fundamental_tags([_slim_leader(c) for c in cands[:6]], fund_map)
+        leaders = attach_notice_disposal_tags(attach_fundamental_tags([_slim_leader(c) for c in cands[:6]], fund_map), nd_map)
         vf = vip_sec_flows.get(sec) or {"smart_net_yi": 0.0, "smart_pos_yi": 0.0, "dt_net_yi": 0.0, "dt_pos_yi": 0.0}
         avg_pct = round(sd["sum_pct"] / sd["pct_cnt"], 2) if sd["pct_cnt"] > 0 else 0.0
         today_share = round(sd["turnover_yi"] / latest_tot_tv * 100.0, 2)
@@ -3047,6 +3843,8 @@ def build_pulse(
         rrg_dates, bench_idx_arr, subtheme_daily_rets, subtheme_tv_by_day,
         latest_subtheme_stats, latest_tot_tv, stock_vip_tags, fund_map,
     )
+    for st_item in subthemes_payload:
+        attach_notice_disposal_tags(st_item.get("leaders") or [], nd_map)
 
     stock_lookup = {
         code: [nm, pct, sector_id_map[sec], is_lu]
@@ -3054,7 +3852,7 @@ def build_pulse(
         if sec in sector_id_map
     }
 
-    # ── 板塊復盤 3 頁籤清單（附 VIP 標籤 + 第 4 站基本面微標籤）──
+    # ── 板塊復盤 3 頁籤清單（附 VIP 標籤 + 第 4 站基本面微標籤 + 官方注意/處置標籤）──
     def _attach_vip(item: dict[str, Any]) -> dict[str, Any]:
         vi = stock_vip_tags.get(item["code"]) or {}
         item["vip_tag"] = vi.get("vip_tag", "")
@@ -3066,15 +3864,15 @@ def build_pulse(
     multi_streak = [_attach_vip(dict(x)) for x in latest_streak_raw if x["streak"] >= 2]
     if multi_streak:
         multi_streak.sort(key=lambda x: (-x["streak"], -x["turnover_yi"]))
-        streak_leaders_out = attach_fundamental_tags(multi_streak[:25], fund_map)
+        streak_leaders_out = attach_notice_disposal_tags(attach_fundamental_tags(multi_streak[:25], fund_map), nd_map)
     else:
         tmp_lu = [_attach_vip(dict(x)) for x in latest_streak_raw]
         tmp_lu.sort(key=lambda x: (-x["turnover_yi"], -x["pct"]))
-        streak_leaders_out = attach_fundamental_tags(tmp_lu[:10], fund_map)
+        streak_leaders_out = attach_notice_disposal_tags(attach_fundamental_tags(tmp_lu[:10], fund_map), nd_map)
 
     first_boards = [_attach_vip(dict(x)) for x in latest_first_board_raw]
     first_boards.sort(key=lambda x: (-x["turnover_yi"], -x["pct"]))
-    first_board_top15 = attach_fundamental_tags(first_boards[:15], fund_map)
+    first_board_top15 = attach_notice_disposal_tags(attach_fundamental_tags(first_boards[:15], fund_map), nd_map)
 
     broken_boards = []
     for raw_b in latest_broken_raw:
@@ -3089,7 +3887,7 @@ def build_pulse(
             b["absorb_tag"], b["absorb_label"] = "neutral", "觀察分歧"
         broken_boards.append(b)
     broken_boards.sort(key=lambda x: (-x["turnover_yi"], -x["pct"]))
-    broken_board_top15 = attach_fundamental_tags(broken_boards[:15], fund_map)
+    broken_board_top15 = attach_notice_disposal_tags(attach_fundamental_tags(broken_boards[:15], fund_map), nd_map)
 
     # ── 跳空開高歷史統計 ──
     real_ohlc_rows = [r for r in idx_rows if r.get("o") and r.get("c") and r["o"] > 0 and r["c"] > 0]
@@ -3103,7 +3901,6 @@ def build_pulse(
 
     # ── 2026–2027 事件日曆（v2.0 官方修正 18 處）──
     events_calendar = build_event_calendar((2026, 2027))
-    latest_dt = dates[-1]
     upcoming_14d, near_3td_alerts = [], []
     for ev in events_calendar:
         cal_days = (date.fromisoformat(ev["date"]) - date.fromisoformat(latest_dt)).days
@@ -3188,6 +3985,7 @@ def build_pulse(
             "prev_lu_open_prem": r["prev_lu_open_prem"], "prev_lu_close_ret": r["prev_lu_close_ret"],
             "prev_lu_win_rate": r["prev_lu_win_rate"], "prev_lu_stifle_rate": r["prev_lu_stifle_rate"],
             "prev_lu_open_prem_ma5": r["prev_lu_open_prem_ma5"], "prev_lu_close_ret_ma5": r["prev_lu_close_ret_ma5"],
+            "br_rep": r["broken_repair_rate"], "ld_anti": r["ld_antinuke_rate"],
             "temp": r["temp"], "temp_ema3": r["temp_ema3"], "temp_ema3_delta_5d": r["temp_ema3_delta_5d"],
             "stage": r["stage"], "bear_override": 1 if r["bear_override"] else 0,
             "pct_ma5": r["pct_ma5"], "pct_ma20": r["pct_ma20"], "pct_ma60": r["pct_ma60"],
@@ -3203,7 +4001,20 @@ def build_pulse(
         for r in daily_records[-120:]
     ]
 
-    mac_dates_all = sorted((macro_archive.get("days") or {}).keys())
+    mac_days_map = macro_archive.get("days") or {}
+    mac_dates_all = sorted(mac_days_map.keys())
+    all_trading_dates_set = set(dates) | set(mac_dates_all)
+    settle_dates_set = {dt for dt in mac_dates_all if is_taifex_settlement_date(dt, all_trading_dates_set)}
+    futures_slopes = compute_futures_slopes(mac_days_map, mac_dates_all, settle_dates_set, window=5)
+    latest_tmf_eq_share = None
+    for dt in reversed(mac_dates_all):
+        if dt >= TMF_LAUNCH_DATE:
+            req_l = compute_retail_eq_metrics(mac_days_map[dt])
+            if req_l["tmfEqSharePct"] is not None:
+                latest_tmf_eq_share = req_l["tmfEqSharePct"]
+                break
+    futures_slopes["tmf_eq_share_pct"] = latest_tmf_eq_share
+
     mac_fields_out = (
         "txForeignOiNet", "top10SpecNearNet",
         "txoForeignCallValYi", "txoForeignPutValYi",
@@ -3212,12 +4023,18 @@ def build_pulse(
     )
     macro_series = []
     for dt in mac_dates_all[-120:]:
-        d_raw = macro_archive["days"][dt]
+        d_raw = mac_days_map[dt]
         m_row: dict[str, Any] = {"d": dt}
         for fk in mac_fields_out:
             v = safe_round(safe_float(d_raw.get(fk)), 2)
             if v is not None:
                 m_row[fk] = v
+        if dt >= TMF_LAUNCH_DATE:
+            req = compute_retail_eq_metrics(d_raw)
+            if req["retailEqRatio"] is not None:
+                m_row["retailEqRatio"] = req["retailEqRatio"]
+        if dt in settle_dates_set:
+            m_row["is_settlement"] = 1
         macro_series.append(m_row)
 
     long_cols = [
@@ -3226,6 +4043,7 @@ def build_pulse(
         "max_streak", "max_streak_raw", "pct_ma20", "pct_ma5", "twse_ma20", "otc_ma20", "adl_all",
         "nh60", "nl60", "turnover_yi", "vol_ratio_20d", "dt_ratio", "div_alert",
         "inst_tot_yi", "inst_f_yi", "inst_t_yi", "margin_lots_chg",
+        "broken_repair_rate", "ld_antinuke_rate",
     ]
     long_rows = [
         [
@@ -3234,6 +4052,7 @@ def build_pulse(
             r["max_streak"], r["max_streak_raw"], r["pct_ma20"], r["pct_ma5"], r["twse_ma20"], r["otc_ma20"], r["adl_all"],
             r["nh60"], r["nl60"], r["turnover_yi"], r["vol_ratio_20d"], r["dt_ratio"], 1 if r["div_alert"] else 0,
             r["inst_tot_yi"], r["inst_f_yi"], r["inst_t_yi"], r["margin_lots_chg"],
+            r["broken_repair_rate"], r["ld_antinuke_rate"],
         ]
         for r in daily_records
     ]
@@ -3247,15 +4066,50 @@ def build_pulse(
     span_years = scorecard.get("span_years") or round(n_days / 245.0, 1)
     generated_at = datetime.now(TZ_TW).isoformat(timespec="seconds")
 
-    # 融資維持率摘要
+    # 融資維持率摘要與 2026/11/24 追繳門檻 130% → 120% 階段切換摘要
     maint_twse_cov = macro_cov["fields"].get("twseMaintRatio") or {}
     maint_otc_cov = macro_cov["fields"].get("otcMaintRatio") or {}
     latest_all_maint = None
     for dt in reversed(mac_dates_all):
-        v = safe_float(macro_archive["days"][dt].get("allMaintRatio"))
+        v = safe_float(mac_days_map[dt].get("allMaintRatio"))
         if v is not None:
             latest_all_maint = safe_round(v, 2)
             break
+
+    idx_pct_by_dt = {r["d"]: r.get("pct") for r in idx_rows if r.get("pct") is not None}
+    pre_maint_days = post_maint_days = maint_anomaly_cnt = 0
+    prev_m_val: float | None = None
+    for dt in mac_dates_all:
+        mv = safe_float(mac_days_map[dt].get("twseMaintRatio"))
+        if mv is None:
+            continue
+        if dt < MAINT_REGIME_CHANGE_DATE:
+            pre_maint_days += 1
+        else:
+            post_maint_days += 1
+        if mv < 80.0 or mv > 300.0:
+            maint_anomaly_cnt += 1
+        elif prev_m_val is not None and prev_m_val > 0:
+            ratio_pct = (mv - prev_m_val) / prev_m_val * 100.0
+            tp = idx_pct_by_dt.get(dt)
+            if (tp is not None and abs(ratio_pct - tp) > 6.0) or (tp is None and abs(mv - prev_m_val) > 22.0):
+                maint_anomaly_cnt += 1
+        prev_m_val = mv
+    cur_call_pct = 120.0 if latest_dt >= MAINT_REGIME_CHANGE_DATE else 130.0
+    lt_twse_maint = maint_twse_cov.get("latest")
+    maint_regime = {
+        "change_date": MAINT_REGIME_CHANGE_DATE,
+        "old_call_pct": 130.0,
+        "new_call_pct": 120.0,
+        "current_call_pct": cur_call_pct,
+        "latest_twse": lt_twse_maint,
+        "latest_otc": maint_otc_cov.get("latest"),
+        "latest_all": latest_all_maint,
+        "buffer_to_call_pp": round(lt_twse_maint - cur_call_pct, 2) if lt_twse_maint is not None else None,
+        "pre_change_days": pre_maint_days,
+        "post_change_days": post_maint_days,
+        "anomaly_count": maint_anomaly_cnt,
+    }
 
     pulse_summary: dict[str, Any] = {
         "version": VERSION, "schema_version": SCHEMA_VERSION, "generated_at": generated_at,
@@ -3281,6 +4135,8 @@ def build_pulse(
             "prev_lu_n": latest["prev_lu_n"], "prev_lu_open_prem": latest["prev_lu_open_prem"],
             "prev_lu_close_ret": latest["prev_lu_close_ret"], "prev_lu_win_rate": latest["prev_lu_win_rate"],
             "prev_lu_stifle_rate": latest["prev_lu_stifle_rate"],
+            "prev_broken_n": latest["prev_broken_n"], "broken_repair_rate": latest["broken_repair_rate"], "broken_repair_ret": latest["broken_repair_ret"],
+            "prev_ld_n": latest["prev_ld_n"], "ld_antinuke_rate": latest["ld_antinuke_rate"], "ld_antinuke_ret": latest["ld_antinuke_ret"],
             "pct_ma5": latest["pct_ma5"], "pct_ma20": latest["pct_ma20"], "pct_ma60": latest["pct_ma60"],
             "twse_ma5": latest["twse_ma5"], "twse_ma20": latest["twse_ma20"], "twse_ma60": latest["twse_ma60"],
             "otc_ma5": latest["otc_ma5"], "otc_ma20": latest["otc_ma20"], "otc_ma60": latest["otc_ma60"],
@@ -3309,6 +4165,8 @@ def build_pulse(
         "macro": {
             "coverage": macro_cov,
             "series": macro_series,
+            "futures_slopes": futures_slopes,
+            "maint_regime": maint_regime,
             "us_market": macro_raw.get("us_market") or None,
             "us_cond_matrix": us_cond_matrix,
             "open_gap_stats": open_gap_stats,
@@ -3326,7 +4184,8 @@ def build_pulse(
             "us_history_days": us_cond_matrix.get("us_days", 0),
             "sbl_days": sbl_summary.get("valid_days", 0),
             "maint_ratio_days": maint_twse_cov.get("valid_days", 0),
-            "tmf_launch_date": "2024-07-29",
+            "tmf_launch_date": TMF_LAUNCH_DATE,
+            "notice_disposal_status": nd_status,
         },
     }
 
@@ -3344,6 +4203,7 @@ def build_pulse(
             "promo_2to3_rate": latest["promo_2to3_rate"], "promo_3plus_rate": latest["promo_3plus_rate"],
             "prev_lu_open_prem": latest["prev_lu_open_prem"], "prev_lu_close_ret": latest["prev_lu_close_ret"],
             "prev_lu_win_rate": latest["prev_lu_win_rate"], "prev_lu_stifle_rate": latest["prev_lu_stifle_rate"],
+            "broken_repair_rate": latest["broken_repair_rate"], "ld_antinuke_rate": latest["ld_antinuke_rate"],
         },
         "breadth": {
             "pct_ma20": latest["pct_ma20"], "twse_ma20": latest["twse_ma20"], "otc_ma20": latest["otc_ma20"],
@@ -3360,7 +4220,11 @@ def build_pulse(
                 {
                     "code": x["code"], "name": x["name"], "dt_net_yi": x["dt_net_yi"],
                     "dt_pure_net_yi": x["dt_pure_net_yi"], "dt_pure_cnt": x["dt_pure_cnt"],
-                    "dt_pure_share_pct": x["dt_pure_share_pct"], "risk_tag": x["risk_tag"],
+                    "dt_pure_share_pct": x["dt_pure_share_pct"], "dt_pure_vol_share_pct": x.get("dt_pure_vol_share_pct"),
+                    "amplitude_pct": x.get("amplitude_pct"),
+                    "risk_tag": x["risk_tag"], "risk_tier": x.get("risk_tier"), "risk_tier_label": x.get("risk_tier_label"),
+                    **({"nt": x["nt"]} if x.get("nt") else {}),
+                    **({"dp": x["dp"], **({"dp_end": x["dp_end"]} if x.get("dp_end") else {})} if x.get("dp") else {}),
                 }
                 for x in (vip_data.get("dump_watchlist") or [])[:5]
             ],
@@ -3375,6 +4239,8 @@ def build_pulse(
             "all": latest_all_maint,
             "valid_days": maint_twse_cov.get("valid_days", 0),
             "pctile": maint_twse_cov.get("pctile"),
+            "call_threshold_pct": cur_call_pct,
+            "regime_change_date": MAINT_REGIME_CHANGE_DATE,
         },
         "high_board_nuke": {
             "today_base": high_board_nuke["today_base"],
@@ -3383,6 +4249,19 @@ def build_pulse(
             "alert": high_board_nuke["alert"],
             "avg20_nuke_rate": high_board_nuke["avg20_nuke_rate"],
             "avg20_survival_rate": high_board_nuke["avg20_survival_rate"],
+        },
+        "loss_bleed_turnaround": {
+            "bleed_state": loss_bleed_turnaround["bleed_state"],
+            "bleed_label": loss_bleed_turnaround["bleed_label"],
+            "ma5_broken_repair_rate": (loss_bleed_turnaround.get("ma5") or {}).get("broken_repair_rate"),
+            "ma5_ld_antinuke_rate": (loss_bleed_turnaround.get("ma5") or {}).get("ld_antinuke_rate"),
+            "hist_broken_repair_rate": (loss_bleed_turnaround.get("hist_baseline") or {}).get("broken_repair_rate"),
+        },
+        "futures_slopes": {
+            "latest_is_settlement": futures_slopes["latest_is_settlement"],
+            "crosses_settlement": futures_slopes["crosses_settlement"],
+            "retail_eq_ratio": (macro_cov["fields"].get("retailEqRatio") or {}).get("latest"),
+            "tmf_eq_share_pct": latest_tmf_eq_share,
         },
         "us_overnight_hint": us_cond_matrix.get("overnight_hint"),
         "sbl_streak": {
@@ -3404,7 +4283,7 @@ def build_pulse(
     api_bytes = atomic_write_json(out_dir / "api" / "market_pulse_api.json", market_pulse_api)
     summary_bytes = atomic_write_json(out_dir / "pulse_summary.json", pulse_summary)
 
-    # 若首頁 JSON 超過 400 KB 預算，自動依序瘦身次要欄位
+    # 若首頁 JSON 超過 370 KB 預算，自動依序瘦身次要欄位
     if summary_bytes >= MAX_SUMMARY_BYTES:
         pulse_summary["sectors"] = [{**sp, "leaders": sp["leaders"][:6]} for sp in pulse_summary["sectors"]]
         pulse_summary["subthemes"] = [{**st, "leaders": st["leaders"][:4]} for st in pulse_summary["subthemes"]]
@@ -3422,20 +4301,21 @@ def build_pulse(
         f"summary={summary_bytes / 1024:.1f}KB, long={long_bytes / 1024:.1f}KB, api={api_bytes / 1024:.1f}KB"
     )
     if summary_bytes >= MAX_SUMMARY_BYTES:
-        raise RuntimeError(f"pulse_summary.json exceeds 400 KB limit: {summary_bytes} bytes")
+        raise RuntimeError(f"pulse_summary.json exceeds 370 KB limit: {summary_bytes} bytes")
     if api_bytes >= MAX_API_BYTES:
         raise RuntimeError(f"market_pulse_api.json exceeds 50 KB limit: {api_bytes} bytes")
     return pulse_summary, pulse_long, market_pulse_api
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Build tw-macro-pulse v2.0 static data JSON files")
+    parser = argparse.ArgumentParser(description="Build tw-macro-pulse v2.1 static data JSON files")
     parser.add_argument("--lab-dir", type=Path, default=None, help="Path to tw-backtest-lab checkout")
     parser.add_argument("--screener-dir", type=Path, default=None, help="Path to tw-stock-screener checkout")
     parser.add_argument("--fund-dir", type=Path, default=None, help="Path to tw-fundamental-lab checkout")
     parser.add_argument("--us-file", type=Path, default=None, help="Path to us_history.json.gz (default: <out-dir>/us_history.json.gz)")
     parser.add_argument("--index-file", type=Path, default=Path("data/index_history.json"), help="Official index history JSON")
     parser.add_argument("--out-dir", type=Path, default=Path("data"), help="Output data directory")
+    parser.add_argument("--no-live-notice", action="store_true", help="Skip live TWSE/TPEx notice/disposal HTTP fetch (fallback to screener metadata)")
     args = parser.parse_args()
     build_pulse(
         lab_dir=args.lab_dir,
@@ -3444,9 +4324,11 @@ def main() -> None:
         out_dir=args.out_dir,
         fund_dir=args.fund_dir,
         us_file=args.us_file,
+        live_notice_fetch=not args.no_live_notice,
     )
 
 
 if __name__ == "__main__":
     main()
+
 

@@ -1,4 +1,4 @@
-/* tw-macro-pulse v2.0 — 離線示範資料包 */
+/* tw-macro-pulse v2.1 — 離線示範資料包 */
 (function (root) {
   "use strict";
   const dates = [];
@@ -16,6 +16,7 @@
     prev_lu_close_ret: +(0.8 + ((i % 9) - 4) * 0.55).toFixed(2),
     prev_lu_win_rate: +(52 + (i % 18)).toFixed(1), prev_lu_stifle_rate: +(22 + (i % 16)).toFixed(1),
     prev_lu_open_prem_ma5: 1.35, prev_lu_close_ret_ma5: 0.92,
+    br_rep: +(38 + (i % 10) * 2.5).toFixed(1), ld_anti: +(30 + (i % 8) * 3.0).toFixed(1),
     temp: +(48 + Math.sin(i / 4) * 18).toFixed(1),
     temp_ema3: +(50 + Math.sin(i / 4) * 14).toFixed(1),
     temp_ema3_delta_5d: +(2.1).toFixed(1),
@@ -32,7 +33,7 @@
   }));
   const latest = recent[recent.length - 1];
   root.DEMO_PULSE_SUMMARY = {
-    version: "2.0", schema_version: "2.0", is_demo: true, generated_at: "2026-12-26T00:00:00+08:00",
+    version: "2.1", schema_version: "2.1", is_demo: true, generated_at: "2026-12-28T22:25:00+08:00",
     trade_date: latest.d, span_years: 6.3, history_days: recent.length, history_range: [recent[0].d, latest.d],
     playbook: {
       temperature: 61.5, temp_ema3: 59.8, temp_delta_5d: 4.8, temp_ema3_delta_5d: 3.2,
@@ -56,12 +57,13 @@
     latest: {
       ...latest, taiex_pct: 0.85, taiex_ma20: latest.taiex - 300, taiex_vs_ma20_pct: 1.01, otc_pct: 0.62, otc_idx_ma20: +(latest.otc - 2.1).toFixed(2),
       twse_turnover_yi: 4250, one_word_ratio: 12.5, promo_1to2_hit: 4, promo_1to2_base: 16, promo_2to3_rate: 25.0, promo_3plus_rate: 33.3, prev_lu_n: 26,
+      prev_broken_n: 12, broken_repair_rate: 50.0, broken_repair_ret: 0.85, prev_ld_n: 4, ld_antinuke_rate: 50.0, ld_antinuke_ret: -0.4,
       pct_ma5: 56.0, pct_ma60: 51.0, twse_ma5: 57.0, twse_ma60: 52.0, otc_ma5: 54.0, otc_ma60: 49.0,
       adv: 980, dec: 720, nh_nl_ratio: 2.5, div_alert: false, div_reasons: [], vol_label: "健康量能",
       dt_pctile: 58.0, dt_high_pctile: 52.0, bear_override: false,
     },
     streak_leaders: [
-      { code: "2330", name: "示範權值", sector: "半導體業", close: 1000, pct: 9.9, streak: 2, one_word: false, turnover_yi: 45.2, vol: 4500, is_liquid: true, rs: 92, dt_ratio: 32.1, vip_tag: "foreign_buy", vip_label: "外資買", smart_net_yi: 5.2, dt_pure_net_yi: 1.1, fv: 1, frm: 0, fry: 28.5 },
+      { code: "2330", name: "示範權值", sector: "半導體業", close: 1000, pct: 9.9, streak: 3, one_word: false, turnover_yi: 45.2, vol: 4500, is_liquid: true, rs: 92, dt_ratio: 32.1, vip_tag: "foreign_buy", vip_label: "外資買", smart_net_yi: 5.2, dt_pure_net_yi: 1.1, nt: 1, dp: "release", dp_end: "12/28", fv: 1, frm: 0, fry: 28.5 },
     ],
     first_board_top15: [
       { code: "2454", name: "示範IC", sector: "半導體業", close: 1200, pct: 9.9, streak: 1, one_word: false, turnover_yi: 30.5, rs: 88, dt_ratio: 35.0, vip_tag: "swing_buy", vip_label: "波段買", smart_net_yi: 3.1, dt_pure_net_yi: 0.5, fv: 2, frm: 0, fry: 15.2 },
@@ -70,7 +72,11 @@
       { code: "3008", name: "示範光學", sector: "光電業", close: 210, pct: 4.5, drop_from_lu_pct: -4.9, turnover_yi: 12.1, rs: 79, dt_ratio: 41.2, vip_tag: "", vip_label: "", smart_net_yi: 0.8, absorb_tag: "absorb", absorb_label: "🛡️ 承接洗盤", fv: 3, frm: 0, fry: 4.1 },
     ],
     microstructure: {
-      high_board_nuke: { today_base: 3, today_cont_cnt: 1, today_mild_cnt: 2, today_nuke_cnt: 0, today_nuke_codes: [], alert: false, avg20_base: 42, avg20_nuke_rate: 16.7, avg20_survival_rate: 83.3, avg20_cont_rate: 31.0 },
+      high_board_nuke: {
+        today_base: 3, today_cont_cnt: 1, today_mild_cnt: 2, today_nuke_cnt: 0, today_nuke_codes: [], today_nuke_items: [],
+        today_high_board_watch: [{ code: "2330", name: "示範權值", streak: 3, turnover_yi: 45.2, one_word: false, is_liquid: true, nt: 1, dp: "release", dp_end: "12/28" }],
+        alert: false, avg20_base: 42, avg20_nuke_rate: 16.7, avg20_survival_rate: 83.3, avg20_cont_rate: 31.0,
+      },
       promotion_funnel: {
         today: { p12: { hit: 4, base: 16, rate: 25.0 }, p23: { hit: 1, base: 4, rate: 25.0 }, p3p: { hit: 1, base: 3, rate: 33.3 } },
         avg20: { p12: { hit: 60, base: 300, rate: 20.0 }, p23: { hit: 18, base: 65, rate: 27.7 }, p3p: { hit: 10, base: 30, rate: 33.3 } },
@@ -78,6 +84,15 @@
       capital_style: {
         d5: { lu_by_price: { lt50: 38.0, mid50_200: 44.0, gt200: 18.0 }, tv_by_price: { lt50: 20.0, mid50_200: 40.0, gt200: 40.0 }, lu_by_tv: { lt2: 50.0, mid2_20: 40.0, ge20: 10.0 }, tv_by_tv: { lt2: 10.0, mid2_20: 35.0, ge20: 55.0 } },
         d20: { lu_by_price: { lt50: 35.0, mid50_200: 45.0, gt200: 20.0 }, tv_by_price: { lt50: 18.0, mid50_200: 42.0, gt200: 40.0 }, lu_by_tv: { lt2: 48.0, mid2_20: 41.0, ge20: 11.0 }, tv_by_tv: { lt2: 9.0, mid2_20: 36.0, ge20: 55.0 } },
+      },
+      loss_bleed_turnaround: {
+        today: { d: latest.d, prev_broken_n: 12, broken_repair_cnt: 6, broken_repair_rate: 50.0, broken_repair_ret: 0.85, prev_ld_n: 4, ld_antinuke_cnt: 2, ld_antinuke_rate: 50.0, ld_antinuke_ret: -0.4 },
+        ma5: { broken_repair_rate: 52.0, ld_antinuke_rate: 48.0, broken_n: 60, ld_n: 18 },
+        avg20: { broken_repair_rate: 46.0, ld_antinuke_rate: 38.0, broken_n: 240, ld_n: 72 },
+        hist_baseline: { broken_repair_rate: 39.3, ld_antinuke_rate: 29.1 },
+        ice_to_startup_avg: { n: 21, low_sample: false, broken_repair_rate: 63.6, ld_antinuke_rate: 56.3 },
+        bleed_state: "stopped", bleed_label: "🩹 虧錢止血・轉折浮現",
+        hint: "示範資料：近 5 日炸板修復率 52.0% 高於 6 年均值，短線虧錢效應顯著止血。",
       },
     },
     stage_calibration: [
@@ -103,10 +118,10 @@
       latest: { d: latest.d, foreign_buy: 45, foreign_sell: 28, foreign_net: 17, foreign_heavy: 6, swing_buy: 12, swing_sell: 5, swing_net: 7, swing_heavy: 3, daytrade_buy: 38, daytrade_sell: 31, daytrade_net: 7, daytrade_heavy: 5, daytrade_pure_heavy: 3, smart_net: 24, dt_overnight_yi: 28.5, dt_pure_overnight_yi: 14.2, dt_hq_overnight_yi: 14.3, dt_lu_overnight_yi: 8.6, dt_pure_lu_overnight_yi: 5.1 },
       dt_buy_pctile: 55, dt_heavy_pctile: 50, dt_pure_heavy_pctile: 52, dt_pure_ov_pctile: 58, dt_lu_ov_pctile: 52, dt_pure_lu_ov_pctile: 54, smart_net_pctile: 78,
       dt_dump_alert: false, dt_dump_reason: "",
-      dump_watchlist: [{ code: "3000", name: "示範熱門", sector: "電子零組件業", close: 88, pct: 9.9, is_lu: true, is_broken: false, turnover_yi: 10.2, dt_cnt: 4, dt_pure_cnt: 3, dt_pure_sell_cnt: 0, dt_net_lots: 1200, dt_pure_net_lots: 1000, dt_net_yi: 1.06, dt_pure_net_yi: 0.88, dt_hq_net_yi: 0.18, dt_share_pct: 8.6, dt_pure_share_pct: 8.6, smart_net_yi: -0.2, risk_tag: "pure_dt", risk_label: "💣 純隔日沖孤軍", fv: 5, frm: 13, fry: -8.2, top_pure_branches: ["凱基台北(+0.50億)"] }],
+      dump_watchlist: [{ code: "3000", name: "示範熱門", sector: "電子零組件業", close: 88, pct: 9.9, is_lu: true, is_broken: false, turnover_yi: 10.2, dt_cnt: 4, dt_pure_cnt: 3, dt_pure_sell_cnt: 0, dt_net_lots: 1200, dt_pure_net_lots: 1000, dt_net_yi: 1.06, dt_pure_net_yi: 0.88, dt_hq_net_yi: 0.18, dt_share_pct: 8.6, dt_pure_share_pct: 8.6, dt_pure_vol_share_pct: 9.2, amplitude_pct: 8.4, smart_net_yi: -0.2, risk_tag: "pure_dt", risk_label: "💣 純隔日沖孤軍", risk_tier: "red", risk_tier_label: "🔴 紅燈：孤軍高危", tier_reason: "純14家孤軍且籌碼佔總量 9.2%・無波段/外資護航", nt: 1, fv: 5, frm: 13, fry: -8.2, top_pure_branches: ["凱基台北(+0.50億)"] }],
       lu_premium_compare: [
-        { key: "pure_dt_orphan", label: "💣 純隔日沖孤軍", n: 120, open_prem: 2.1, close_ret: 0.8, win_rate: 48.0, stifle_rate: 38.0, cont_lu_rate: 16.0 },
-        { key: "smart_led", label: "🏦 波段／外資主導", n: 85, open_prem: 2.6, close_ret: 2.4, win_rate: 62.0, stifle_rate: 22.0, cont_lu_rate: 29.0 },
+        { key: "pure_dt_orphan", label: "💣 純隔日沖孤軍", n: 120, low_sample: false, open_prem: 2.1, close_ret: 0.8, win_rate: 48.0, stifle_rate: 38.0, cont_lu_rate: 16.0 },
+        { key: "smart_led", label: "🏦 波段／外資主導", n: 85, low_sample: false, open_prem: 2.6, close_ret: 2.4, win_rate: 62.0, stifle_rate: 22.0, cont_lu_rate: 29.0 },
       ],
       sector_battle: {
         smart_top5: [{ sector: "半導體業", net_yi: 18.4, buy_yi: 32.0, heavy_cnt: 4, top_stocks: [{ label: "2330 示範權值", net_yi: 12.1 }] }],
@@ -128,20 +143,22 @@
     ],
     stock_lookup: { "2330": ["示範權值", 9.9, 0, 1] },
     macro: {
-      coverage: { total_days: 15, date_range: [dates[dates.length - 15], latest.d], fields: { taiex: { label: "加權指數", valid_days: 1500, latest: 29000, pctile_ready: true, pctile: 90.0 }, otc: { label: "櫃買指數", valid_days: 1500, latest: 270, pctile_ready: true, pctile: 85.0 }, twseMaintRatio: { label: "上市融資維持率", valid_days: 120, latest: 154.5, pctile_ready: true, pctile: 42.0 } } },
-      series: dates.slice(-15).map((d, i) => ({ d, taiex: 29000 + i * 30, otc: 270 + i * 0.3, txForeignOiNet: -20000 + i * 400, top10SpecNearNet: null, txoForeignCallValYi: null, txoForeignPutValYi: null, mtxRetailRatio: null, tmfRetailRatio: null, marginBalYi: 3200 + i * 8, twseMaintRatio: 150 + i * 0.3, otcMaintRatio: 147 + i * 0.25 })),
-      us_market: { updated_at: "示範快取", symbols: [{ short: "SOX", name: "費城半導體", price: 5200, changePct: 1.1 }, { short: "TSM", name: "台積電 ADR", price: 210, changePct: 0.9 }, { short: "NVDA", name: "輝達", price: 140, changePct: 0.8 }, { short: "VIX", name: "恐慌指數", price: 14.5, changePct: -2.1 }, { short: "USDTWD", name: "美元/台幣", price: 32.9, changePct: -0.1, unit: "fx" }] },
-      us_cond_matrix: { available: false, us_span: [], us_days: 0, matched_tw_days: 0, buckets: [], overnight_hint: null },
+      coverage: { total_days: 15, date_range: [dates[dates.length - 15], latest.d], fields: { taiex: { label: "加權指數", valid_days: 1500, latest: 29000, pctile_ready: true, pctile: 90.0 }, otc: { label: "櫃買指數", valid_days: 1500, latest: 270, pctile_ready: true, pctile: 85.0 }, retailEqRatio: { label: "大小微台綜合散戶比", valid_days: 580, latest: 21.5, pctile_ready: true, pctile: 62.0 }, twseMaintRatio: { label: "上市融資維持率", valid_days: 120, latest: 154.5, pctile_ready: true, pctile: 42.0 } } },
+      series: dates.slice(-15).map((d, i) => ({ d, taiex: 29000 + i * 30, otc: 270 + i * 0.3, txForeignOiNet: -20000 + i * 400, top10SpecNearNet: null, txoForeignCallValYi: null, txoForeignPutValYi: null, mtxRetailRatio: 18 + i * 0.2, tmfRetailRatio: 22 + i * 0.3, retailEqRatio: 19.5 + i * 0.24, marginBalYi: 3200 + i * 8, twseMaintRatio: 150 + i * 0.3, otcMaintRatio: 147 + i * 0.25, ...(i === 10 ? { is_settlement: 1 } : {}) })),
+      futures_slopes: { latest_date: latest.d, latest_is_settlement: false, crosses_settlement: false, settlement_dates_in_win: [], tmf_eq_share_pct: 37.5, metrics: { txForeignOiNet: { latest: -14400, raw_5d_chg: 2000, clean_post_settle_chg: 2000, clean_base_date: dates[dates.length - 6] }, retailEqRatio: { latest: 22.86, raw_5d_chg: 1.2, clean_post_settle_chg: 1.2, clean_base_date: dates[dates.length - 6] } } },
+      maint_regime: { change_date: "2026-11-24", old_call_pct: 130.0, new_call_pct: 120.0, current_call_pct: 120.0, latest_twse: 154.5, latest_otc: 150.5, latest_all: 153.2, buffer_to_call_pp: 34.5, pre_change_days: 100, post_change_days: 20, anomaly_count: 0 },
+      us_market: { updated_at: "示範快取", symbols: [{ short: "SOX", name: "費城半導體", price: 5200, changePct: 1.1 }, { short: "TSM", name: "台積電 ADR", price: 210, changePct: 0.9 }, { short: "NVDA", name: "輝達", price: 140, changePct: 0.8 }, { short: "IXIC", name: "那斯達克", price: 20100, changePct: 0.5 }, { short: "VIX", name: "恐慌指數", price: 14.5, changePct: -2.1 }, { short: "USDTWD", name: "美元/台幣", price: 32.9, changePct: -0.1, unit: "fx" }] },
+      us_cond_matrix: { available: false, alignment_mode: "cumulative_holiday_window", us_span: [], us_days: 0, matched_tw_days: 0, multi_bar_holiday_days: 0, skipped_us_holiday_days: 0, buckets: [], temp_x_us_matrix: null, overnight_hint: null },
       open_gap_stats: { source: "示範資料", span: [recent[0].d, latest.d], gap_up_10: { n: 20, black_k_rate: 45.0, red_k_rate: 55.0, fade_1pct_rate: 15.0, avg_intraday_ret: 0.15, avg_close_ret: 1.05 }, gap_up_15: { n: 10, black_k_rate: 35.0, red_k_rate: 65.0, fade_1pct_rate: 12.0, avg_intraday_ret: 0.3, avg_close_ret: 1.5 }, gap_dn_10: { n: 18, black_k_rate: 44.4, red_k_rate: 55.6, fade_1pct_rate: 16.7, avg_intraday_ret: 0.3, avg_close_ret: -0.9 } },
       sbl_summary: { valid_days: 0, latest_date: null, latest_balance_lots: null, latest_chg_lots: null, streak_dir: "flat", streak_days: 0, pctile_ready: false, pctile: null, tail: [] },
     },
     events_upcoming: [],
     events_calendar: [{ date: "2027-01-13", type: "us_cpi", title: "美國CPI物價指數", note: "示範事件", severity: "high" }],
-    data_quality: { index_source: "demo", corp_actions_events: 0, vip_days: 15, macro_days: 15, sectors_count: 3, subthemes_count: 2, maint_ratio_days: 120 },
+    data_quality: { index_source: "demo", corp_actions_events: 0, vip_days: 15, macro_days: 15, sectors_count: 3, subthemes_count: 2, maint_ratio_days: 120, tmf_launch_date: "2024-07-29" },
   };
   root.DEMO_PULSE_LONG = {
-    version: "2.0", days_count: recent.length, date_range: [recent[0].d, latest.d],
-    cols: ["d", "taiex", "otc", "temp", "temp_ema3", "stage", "bear_override", "lu", "ld", "broken", "lock_rate", "prev_lu_open_prem", "prev_lu_close_ret", "prev_lu_win_rate", "prev_lu_stifle_rate", "max_streak", "max_streak_raw", "pct_ma20", "pct_ma5", "twse_ma20", "otc_ma20", "adl_all", "nh60", "nl60", "turnover_yi", "vol_ratio_20d", "dt_ratio", "div_alert", "inst_tot_yi", "inst_f_yi", "inst_t_yi", "margin_lots_chg"],
-    rows: recent.map((r) => [r.d, r.taiex, r.otc, r.temp, r.temp_ema3, r.stage, r.bear_override, r.lu, r.ld, r.broken, r.lock_rate, r.prev_lu_open_prem, r.prev_lu_close_ret, r.prev_lu_win_rate, r.prev_lu_stifle_rate, r.max_streak, r.max_streak_raw, r.pct_ma20, r.pct_ma5, r.twse_ma20, r.otc_ma20, r.adl_all, r.nh60, r.nl60, r.turnover_yi, r.vol_ratio_20d, r.dt_ratio, r.div_alert, r.inst_tot_yi, r.inst_f_yi, r.inst_t_yi, r.margin_lots_chg]),
+    version: "2.1", days_count: recent.length, date_range: [recent[0].d, latest.d],
+    cols: ["d", "taiex", "otc", "temp", "temp_ema3", "stage", "bear_override", "lu", "ld", "broken", "lock_rate", "prev_lu_open_prem", "prev_lu_close_ret", "prev_lu_win_rate", "prev_lu_stifle_rate", "max_streak", "max_streak_raw", "pct_ma20", "pct_ma5", "twse_ma20", "otc_ma20", "adl_all", "nh60", "nl60", "turnover_yi", "vol_ratio_20d", "dt_ratio", "div_alert", "inst_tot_yi", "inst_f_yi", "inst_t_yi", "margin_lots_chg", "broken_repair_rate", "ld_antinuke_rate"],
+    rows: recent.map((r) => [r.d, r.taiex, r.otc, r.temp, r.temp_ema3, r.stage, r.bear_override, r.lu, r.ld, r.broken, r.lock_rate, r.prev_lu_open_prem, r.prev_lu_close_ret, r.prev_lu_win_rate, r.prev_lu_stifle_rate, r.max_streak, r.max_streak_raw, r.pct_ma20, r.pct_ma5, r.twse_ma20, r.otc_ma20, r.adl_all, r.nh60, r.nl60, r.turnover_yi, r.vol_ratio_20d, r.dt_ratio, r.div_alert, r.inst_tot_yi, r.inst_f_yi, r.inst_t_yi, r.margin_lots_chg, r.br_rep, r.ld_anti]),
   };
 })(typeof window !== "undefined" ? window : globalThis);

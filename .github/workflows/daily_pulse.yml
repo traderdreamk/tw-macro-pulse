@@ -1,4 +1,4 @@
-name: 每日盤後動能水溫更新 (Daily Pulse Sync v2.0)
+name: 每日盤後動能水溫更新 (Daily Pulse Sync v2.1)
 
 on:
   schedule:
@@ -134,23 +134,40 @@ jobs:
         if: steps.gate.outputs.should_run == 'true'
         run: python scripts/backfill_macro.py --daily-incremental --lab-dir _ext/lab
 
-      - name: 計算動能水溫 v2.0、微結構、純14 VIP、35產業與25次題材RRG
+      - name: 計算動能水溫 v2.1、微結構、純14雙級VIP、官方注意處置與35產業/25次題材RRG
         if: steps.gate.outputs.should_run == 'true'
         run: python scripts/build_pulse.py --lab-dir _ext/lab --screener-dir _ext/screener --fund-dir _ext/fund
 
-      - name: 驗證輸出 JSON 體積上限與格式完整性
+      - name: CI 守門員：驗證體積紅線 (<370KB / <50KB)、嚴格 JSON 與 .json.gz mtime=0
         if: steps.gate.outputs.should_run == 'true'
         run: |
-          python -c "
-          import json, os
-          s = os.path.getsize('data/pulse_summary.json')
-          a = os.path.getsize('data/api/market_pulse_api.json')
-          assert s < 400*1024, f'pulse_summary.json too large: {s}'
-          assert a < 50*1024, f'market_pulse_api.json too large: {a}'
-          json.load(open('data/pulse_summary.json', encoding='utf-8'), parse_constant=lambda x: (_ for _ in ()).throw(ValueError(x)))
-          json.load(open('data/api/market_pulse_api.json', encoding='utf-8'), parse_constant=lambda x: (_ for _ in ()).throw(ValueError(x)))
-          print(f'JSON checks OK: summary={s}B ({s/1024:.1f}KB), api={a}B ({a/1024:.1f}KB)')
-          "
+          python - <<'PY'
+          import json, os, struct
+          from pathlib import Path
+
+          s = os.path.getsize("data/pulse_summary.json")
+          a = os.path.getsize("data/api/market_pulse_api.json")
+          assert s < 370 * 1024, f"pulse_summary.json exceeds 370 KB limit: {s} B ({s/1024:.1f} KB)"
+          assert a < 50 * 1024, f"market_pulse_api.json exceeds 50 KB limit: {a} B ({a/1024:.1f} KB)"
+
+          def _reject_const(x):
+              raise ValueError(f"Invalid JSON constant: {x}")
+
+          with open("data/pulse_summary.json", encoding="utf-8") as fp:
+              json.load(fp, parse_constant=_reject_const)
+          with open("data/api/market_pulse_api.json", encoding="utf-8") as fp:
+              json.load(fp, parse_constant=_reject_const)
+
+          gz_files = sorted(Path("data").rglob("*.json.gz"))
+          assert gz_files, "No .json.gz files found under data/"
+          for gz_p in gz_files:
+              raw = gz_p.read_bytes()
+              assert len(raw) >= 10 and raw[:2] == b"\x1f\x8b", f"Invalid gzip header: {gz_p}"
+              mtime = struct.unpack("<I", raw[4:8])[0]
+              assert mtime == 0, f"Gzip mtime must be 0 on {gz_p}, got {mtime}"
+
+          print(f"CI Guard OK: summary={s}B ({s/1024:.1f}KB < 370KB), api={a}B ({a/1024:.1f}KB < 50KB), gz_mtime0={len(gz_files)} files")
+          PY
 
       - name: 提交更新資料（安全 rebase 防撞重試推送）
         if: steps.gate.outputs.should_run == 'true'
@@ -161,7 +178,7 @@ jobs:
           if git diff --staged --quiet; then
             echo "今日無新資料變更"
           else
-            git commit -m "data: 每日盤後更新動能水溫 v2.0、維持率、純14 VIP與次題材RRG"
+            git commit -m "data: 每日盤後更新動能水溫 v2.1、維持率、純14雙級VIP與注意處置"
             for i in 1 2 3; do
               git pull --rebase --autostash origin main
               git push && exit 0

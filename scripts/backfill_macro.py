@@ -32,8 +32,8 @@ from typing import Any
 
 import requests
 
-VERSION = "2.0"
-SCHEMA_VERSION = "2.0"
+VERSION = "2.1"
+SCHEMA_VERSION = "2.1"
 TZ_TW = timezone(timedelta(hours=8))
 
 DEFAULT_ARCHIVE = Path("data/macro_archive.json.gz")
@@ -54,9 +54,12 @@ TAIFEX_FX_API = f"{TAIFEX_OPENAPI_BASE}/DailyForeignExchangeRates"
 US_SYMBOLS: list[str] = ["^SOX", "TSM", "NVDA", "^IXIC", "^VIX", "^TNX", "TWD=X"]
 US_PERIOD1_2020_09 = 1598918400  # 2020-09-01T00:00:00Z
 TMF_LAUNCH_DATE = "2024-07-29"
+MAINT_REGIME_CHANGE_DATE = "2026-11-24"
+MAINT_RATIO_MIN_BOUND = 80.0
+MAINT_RATIO_MAX_BOUND = 300.0
 
 HEADERS = {
-    "User-Agent": "Mozilla/5.0 (compatible; tw-macro-pulse/2.0; +https://traderdreamk.github.io)",
+    "User-Agent": "Mozilla/5.0 (compatible; tw-macro-pulse/2.1; +https://traderdreamk.github.io)",
     "Accept": "application/json, text/plain, */*",
 }
 
@@ -124,11 +127,14 @@ def load_gz_json(path: Path, default: dict[str, Any]) -> dict[str, Any]:
 
 
 def atomic_write_gz_json(path: Path, obj: Any) -> int:
+    """以強制 mtime=0 寫入確定性 .json.gz，避免重跑造成無實質變動的二進位 diff。"""
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(path.suffix + ".tmp")
     clean = sanitize_json_obj(obj)
-    with gzip.open(tmp, "wt", encoding="utf-8", compresslevel=9) as fp:
-        json.dump(clean, fp, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+    raw = json.dumps(clean, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8")
+    with open(tmp, "wb") as raw_fp:
+        with gzip.GzipFile(filename="", mode="wb", compresslevel=9, fileobj=raw_fp, mtime=0) as gz_fp:
+            gz_fp.write(raw)
     os.replace(tmp, path)
     return path.stat().st_size
 
@@ -363,13 +369,23 @@ def compute_margin_maint_ratio(
     code_idx: int = 0,
     bal_lots_idx: int = 6,
     min_coverage_pct: float = 90.0,
-) -> dict[str, float | None]:
-    """計算官方精準口徑融資維持率：sum(個股融資張數 * 1000 * 收盤價) / (融資金額仟元 * 1000) * 100%。"""
+    prev_close_map: dict[str, float] | None = None,
+    cap_red_codes: set[str] | None = None,
+    prev_ratio: float | None = None,
+    max_single_day_jump_pp: float = 25.0,
+) -> dict[str, Any]:
+    """計算官方精準口徑融資維持率：sum(個股融資張數 * 1000 * 收盤價) / (融資金額仟元 * 1000) * 100%。
+    v2.1 強化防呆：
+      1. 單檔若非減資恢復買賣日卻出現 >±15% 極端價差（異常跳價／錯價），改用前日收盤防呆避免單檔拉爆全市場維持率。
+      2. 整體維持率超合理邊界（<80% 或 >300%）或無大盤極端漲跌卻單日跳變 >25pp 時回傳 None 並標記 anomaly。
+    """
     if margin_amt_k <= 0 or not stock_rows:
-        return {"ratio": None, "mv_yi": None, "coverage_pct": 0.0}
+        return {"ratio": None, "mv_yi": None, "coverage_pct": 0.0, "clamped_stocks": 0, "anomaly": None}
     total_lots = 0.0
     matched_lots = 0.0
     mkt_val = 0.0
+    clamped_stocks = 0
+    cap_red_set = cap_red_codes or set()
     for row in stock_rows:
         if not isinstance(row, list) or len(row) <= max(code_idx, bal_lots_idx):
             continue
@@ -380,15 +396,53 @@ def compute_margin_maint_ratio(
         total_lots += lots
         px = close_map.get(code)
         if px is not None and px > 0:
+            if prev_close_map and code not in cap_red_set:
+                p_px = prev_close_map.get(code)
+                if p_px is not None and p_px > 0:
+                    chg_ratio = abs(px - p_px) / p_px
+                    if chg_ratio > 0.15:
+                        px = p_px
+                        clamped_stocks += 1
             matched_lots += lots
             mkt_val += lots * 1000.0 * px
     if total_lots <= 0:
-        return {"ratio": None, "mv_yi": None, "coverage_pct": 0.0}
+        return {"ratio": None, "mv_yi": None, "coverage_pct": 0.0, "clamped_stocks": clamped_stocks, "anomaly": None}
     cov_pct = matched_lots / total_lots * 100.0
     if cov_pct < min_coverage_pct:
-        return {"ratio": None, "mv_yi": round(mkt_val / 1e8, 2), "coverage_pct": round(cov_pct, 2)}
+        return {"ratio": None, "mv_yi": round(mkt_val / 1e8, 2), "coverage_pct": round(cov_pct, 2), "clamped_stocks": clamped_stocks, "anomaly": "low_coverage"}
     ratio = mkt_val / (margin_amt_k * 1000.0) * 100.0
-    return {"ratio": round(ratio, 2), "mv_yi": round(mkt_val / 1e8, 2), "coverage_pct": round(cov_pct, 2)}
+    if ratio < MAINT_RATIO_MIN_BOUND or ratio > MAINT_RATIO_MAX_BOUND:
+        return {"ratio": None, "mv_yi": round(mkt_val / 1e8, 2), "coverage_pct": round(cov_pct, 2), "clamped_stocks": clamped_stocks, "anomaly": "out_of_bounds"}
+    if prev_ratio is not None and abs(ratio - prev_ratio) > max_single_day_jump_pp:
+        return {"ratio": None, "mv_yi": round(mkt_val / 1e8, 2), "coverage_pct": round(cov_pct, 2), "clamped_stocks": clamped_stocks, "anomaly": "single_day_spike"}
+    return {"ratio": round(ratio, 2), "mv_yi": round(mkt_val / 1e8, 2), "coverage_pct": round(cov_pct, 2), "clamped_stocks": clamped_stocks, "anomaly": None}
+
+
+def detect_maint_ratio_anomalies(
+    days_map: dict[str, dict[str, Any]],
+    index_pct_map: dict[str, float] | None = None,
+    max_jump_pp: float = 22.0,
+) -> list[dict[str, Any]]:
+    """掃描維持率時間序列，偵測越界（<80% 或 >300%）或無大盤極端波動下的單日異常尖刺（>22pp）。"""
+    anomalies: list[dict[str, Any]] = []
+    idx_map = index_pct_map or {}
+    for field in ("twseMaintRatio", "otcMaintRatio"):
+        prev_dt: str | None = None
+        prev_val: float | None = None
+        for dt in sorted(days_map.keys()):
+            val = to_float(days_map[dt].get(field))
+            if val is None:
+                continue
+            if val < MAINT_RATIO_MIN_BOUND or val > MAINT_RATIO_MAX_BOUND:
+                anomalies.append({"date": dt, "field": field, "value": val, "reason": "out_of_bounds"})
+                continue
+            if prev_val is not None:
+                diff = val - prev_val
+                idx_p = abs(idx_map.get(dt, 0.0))
+                if abs(diff) > max_jump_pp and idx_p < 5.0:
+                    anomalies.append({"date": dt, "field": field, "prev_date": prev_dt, "prev": prev_val, "value": val, "diff": round(diff, 2), "reason": "single_day_spike"})
+            prev_dt, prev_val = dt, val
+    return anomalies
 
 
 def parse_yahoo_chart_payload(payload: Any) -> list[list[Any]]:
@@ -627,6 +681,21 @@ def run_us_history_fetch(
     return merged
 
 
+def _load_cap_reduction_codes_by_date(lab_dir: Path) -> dict[str, set[str]]:
+    ca_path = lab_dir / "data" / "corp_actions.json"
+    out: dict[str, set[str]] = {}
+    if not ca_path.exists():
+        return out
+    try:
+        obj = json.loads(ca_path.read_text(encoding="utf-8"))
+        for ev in obj.get("events") or []:
+            if isinstance(ev, dict) and ev.get("type") == "capital_reduction" and ev.get("date") and ev.get("code"):
+                out.setdefault(str(ev["date"]), set()).add(str(ev["code"]).strip())
+    except Exception as exc:
+        print(f"[WARN] Cannot read {ca_path}: {exc}")
+    return out
+
+
 def run_maint_ratio_backfill(
     session: requests.Session,
     days_map: dict[str, dict[str, Any]],
@@ -635,19 +704,30 @@ def run_maint_ratio_backfill(
     max_days: int = 180,
     max_minutes: float = 5.0,
     sleep_sec: float = 0.45,
+    overwrite: bool = False,
 ) -> dict[str, int]:
     """從最新交易日往回補官方 TWSE/TPEx 融資維持率（僅存精簡日指標，絕不存個股明細）。"""
     all_dates = _list_lab_trading_dates(lab_dir, start_date=start_date)
-    missing = [
-        d for d in reversed(all_dates)
-        if (days_map.get(d) or {}).get("twseMaintRatio") is None or (days_map.get(d) or {}).get("otcMaintRatio") is None
-    ]
+    if overwrite:
+        missing = list(reversed(all_dates))
+    else:
+        missing = [
+            d for d in reversed(all_dates)
+            if (days_map.get(d) or {}).get("twseMaintRatio") is None or (days_map.get(d) or {}).get("otcMaintRatio") is None
+        ]
     targets = missing[:max_days] if max_days > 0 else missing
-    print(f"[INFO] Maint ratio backfill: {len(missing)} missing dates since {start_date}, processing up to {len(targets)}")
+    print(f"[INFO] Maint ratio backfill: {len(missing)} candidate dates since {start_date}, processing up to {len(targets)} (overwrite={overwrite})")
     if not targets:
         return {"fetched": 0, "skipped": 0, "remaining": 0}
 
-    close_lookup = _load_lab_closes_for_dates(lab_dir, set(targets))
+    date_idx_map = {d: i for i, d in enumerate(all_dates)}
+    need_close_dates = set(targets)
+    for dt in targets:
+        di = date_idx_map.get(dt, 0)
+        if di > 0:
+            need_close_dates.add(all_dates[di - 1])
+    close_lookup = _load_lab_closes_for_dates(lab_dir, need_close_dates)
+    cap_red_by_dt = _load_cap_reduction_codes_by_date(lab_dir)
     deadline = time.monotonic() + max(0.5, max_minutes) * 60.0
     fetched = 0
     consecutive_err = 0
@@ -662,6 +742,10 @@ def run_maint_ratio_backfill(
         cmap = close_lookup.get(dt) or {}
         if len(cmap) < 500:
             continue
+        di = date_idx_map.get(dt, 0)
+        prev_dt = all_dates[di - 1] if di > 0 else None
+        prev_cmap = close_lookup.get(prev_dt) if prev_dt else None
+        cap_red_codes = cap_red_by_dt.get(dt) or set()
 
         ymd = dt.replace("-", "")
         tpex_d = dt.replace("-", "/")
@@ -671,7 +755,7 @@ def run_maint_ratio_backfill(
         any_ok = False
 
         # 1. TWSE MI_MARGN (ALL)
-        if (days_map.get(dt) or {}).get("twseMaintRatio") is None:
+        if overwrite or (days_map.get(dt) or {}).get("twseMaintRatio") is None:
             tw = _http_get_json(session, TWSE_MARGN_URL, {"response": "json", "date": ymd, "selectType": "ALL"}, timeout=20, retries=2)
             if isinstance(tw, dict) and tw.get("stat") == "OK":
                 tables = tw.get("tables") or []
@@ -681,7 +765,10 @@ def run_maint_ratio_backfill(
                     if len(sum_rows) >= 3 and len(sum_rows[2]) >= 6:
                         amt_k = to_float(sum_rows[2][5]) or 0.0
                         prev_amt_k = to_float(sum_rows[2][4]) or 0.0
-                        res = compute_margin_maint_ratio(stk_rows, cmap, amt_k, code_idx=0, bal_lots_idx=6)
+                        res = compute_margin_maint_ratio(
+                            stk_rows, cmap, amt_k, code_idx=0, bal_lots_idx=6,
+                            prev_close_map=prev_cmap, cap_red_codes=cap_red_codes,
+                        )
                         if res["ratio"] is not None:
                             patch["twseMaintRatio"] = res["ratio"]
                             patch["marginBalYi"] = round(amt_k / 1e5, 2)
@@ -690,10 +777,12 @@ def run_maint_ratio_backfill(
                             twse_mv = (res["mv_yi"] or 0.0) * 1e8
                             twse_amt_k = amt_k
                             any_ok = True
+                        elif res.get("anomaly"):
+                            print(f"[WARN] TWSE maint ratio skipped on {dt}: anomaly={res['anomaly']} cov={res['coverage_pct']}%")
             time.sleep(sleep_sec)
 
         # 2. TPEx margin/balance
-        if (days_map.get(dt) or {}).get("otcMaintRatio") is None:
+        if overwrite or (days_map.get(dt) or {}).get("otcMaintRatio") is None:
             tp = _http_get_json(session, TPEX_MARGN_URL, {"date": tpex_d, "id": "", "response": "json"}, timeout=20, retries=2)
             if isinstance(tp, dict) and str(tp.get("stat") or "").lower() == "ok":
                 tables = tp.get("tables") or []
@@ -704,7 +793,10 @@ def run_maint_ratio_backfill(
                     if len(sum_rows) >= 2 and len(sum_rows[1]) >= 7:
                         amt_k = to_float(sum_rows[1][6]) or 0.0
                         prev_amt_k = to_float(sum_rows[1][2]) or 0.0
-                        res = compute_margin_maint_ratio(stk_rows, cmap, amt_k, code_idx=0, bal_lots_idx=6)
+                        res = compute_margin_maint_ratio(
+                            stk_rows, cmap, amt_k, code_idx=0, bal_lots_idx=6,
+                            prev_close_map=prev_cmap, cap_red_codes=cap_red_codes,
+                        )
                         if res["ratio"] is not None:
                             patch["otcMaintRatio"] = res["ratio"]
                             patch["otcMarginBalYi"] = round(amt_k / 1e5, 2)
@@ -713,13 +805,15 @@ def run_maint_ratio_backfill(
                             otc_mv = (res["mv_yi"] or 0.0) * 1e8
                             otc_amt_k = amt_k
                             any_ok = True
+                        elif res.get("anomaly"):
+                            print(f"[WARN] TPEx maint ratio skipped on {dt}: anomaly={res['anomaly']} cov={res['coverage_pct']}%")
             time.sleep(sleep_sec)
 
         if twse_amt_k > 0 and otc_amt_k > 0:
             patch["allMaintRatio"] = round((twse_mv + otc_mv) / ((twse_amt_k + otc_amt_k) * 1000.0) * 100.0, 2)
 
         if patch:
-            merge_archive_days(days_map, {dt: patch}, overwrite=False)
+            merge_archive_days(days_map, {dt: patch}, overwrite=overwrite)
             fetched += 1
             consecutive_err = 0
             if fetched % 25 == 0 or fetched == 1:
@@ -734,10 +828,16 @@ def run_maint_ratio_backfill(
     return {"fetched": fetched, "remaining": remaining}
 
 
-def _fetch_twse_bfi82u_recent(session: requests.Session, days_map: dict[str, dict[str, Any]], dates: list[str], sleep_sec: float) -> int:
+def _fetch_twse_bfi82u_recent(
+    session: requests.Session,
+    days_map: dict[str, dict[str, Any]],
+    dates: list[str],
+    sleep_sec: float,
+    overwrite: bool = False,
+) -> int:
     patched = 0
     for dt in dates:
-        if (days_map.get(dt) or {}).get("twseInstTotalYi") is not None:
+        if not overwrite and (days_map.get(dt) or {}).get("twseInstTotalYi") is not None:
             continue
         ymd = dt.replace("-", "")
         obj = _http_get_json(session, TWSE_BFI82U_URL, {"response": "json", "dayDate": ymd, "type": "day"}, timeout=15, retries=2)
@@ -764,12 +864,17 @@ def _fetch_twse_bfi82u_recent(session: requests.Session, days_map: dict[str, dic
                     patch["twseTrustYi"] = t_y
                 if d_y is not None:
                     patch["twseDealerYi"] = d_y
-                patched += merge_archive_days(days_map, {dt: patch}, overwrite=False)
+                patched += merge_archive_days(days_map, {dt: patch}, overwrite=overwrite)
         time.sleep(sleep_sec)
     return patched
 
 
-def _fetch_taifex_openapi_latest(session: requests.Session, days_map: dict[str, dict[str, Any]], sleep_sec: float) -> int:
+def _fetch_taifex_openapi_latest(
+    session: requests.Session,
+    days_map: dict[str, dict[str, Any]],
+    sleep_sec: float,
+    overwrite: bool = False,
+) -> int:
     """每日盤後直接透過 TAIFEX OpenAPI v1（無 Cloudflare）補齊最新期權、十大特法與 P/C Ratio。"""
     patches: dict[str, dict[str, Any]] = {}
 
@@ -925,11 +1030,11 @@ def _fetch_taifex_openapi_latest(session: requests.Session, days_map: dict[str, 
             if dt and usd is not None and usd > 0:
                 patches.setdefault(dt, {})["usdTwd"] = round(usd, 3)
 
-    return merge_archive_days(days_map, patches, overwrite=False)
+    return merge_archive_days(days_map, patches, overwrite=overwrite)
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="tw-macro-pulse v2.0 macro, margin ratio & US history backfill")
+    parser = argparse.ArgumentParser(description="tw-macro-pulse v2.1 macro, margin ratio & US history backfill")
     parser.add_argument("--archive", type=Path, default=DEFAULT_ARCHIVE, help="macro_archive.json.gz path")
     parser.add_argument("--us-out", type=Path, default=DEFAULT_US_OUT, help="us_history.json.gz path")
     parser.add_argument("--lab-dir", type=Path, default=None, help="Read-only tw-backtest-lab directory")
@@ -976,14 +1081,15 @@ def main() -> None:
                 session, days_map, args.lab_dir,
                 start_date=recent_dates[0] if recent_dates else "2026-12-01",
                 max_days=3, max_minutes=min(args.max_minutes, 3.0), sleep_sec=args.sleep,
+                overwrite=True,
             )
             if res_m["fetched"] > 0:
                 archive_changed = True
         if recent_dates:
-            n_bfi = _fetch_twse_bfi82u_recent(session, days_map, recent_dates, sleep_sec=args.sleep)
+            n_bfi = _fetch_twse_bfi82u_recent(session, days_map, recent_dates, sleep_sec=args.sleep, overwrite=True)
             if n_bfi > 0:
                 archive_changed = True
-        n_tf = _fetch_taifex_openapi_latest(session, days_map, sleep_sec=0.3)
+        n_tf = _fetch_taifex_openapi_latest(session, days_map, sleep_sec=0.3, overwrite=True)
         if n_tf > 0:
             archive_changed = True
         run_us_history_fetch(session, args.us_out, full_history=not args.us_out.exists(), sleep_sec=0.25)

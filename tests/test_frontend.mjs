@@ -231,13 +231,15 @@ test("softClipSeries clips outliers, preserves raw marks, and keeps nulls", () =
   assert.equal(out.marks[1].dir, "neg");
 });
 
-test("offline fallback loads DEMO_PULSE_SUMMARY v2.0 cleanly", async () => {
+test("offline fallback loads DEMO_PULSE_SUMMARY v2.1 cleanly", async () => {
   const { api } = loadAppSandbox();
   const res = await api.loadPulseData(async () => null);
   assert.equal(res.source, "demo");
-  assert.equal(res.data.schema_version, "2.0");
+  assert.equal(res.data.schema_version, "2.1");
   assert.ok(Array.isArray(res.data.subthemes));
   assert.ok(res.data.microstructure && res.data.microstructure.high_board_nuke);
+  assert.ok(res.data.microstructure.loss_bleed_turnaround);
+  assert.ok(res.data.macro && res.data.macro.maint_regime && res.data.macro.futures_slopes);
 });
 
 test("decodeLongRows converts columnar rows incl. bear_override", () => {
@@ -415,16 +417,18 @@ test("resolveRrgLabelPositions performs 2D collision detection and right-edge fl
   assert.ok(byName.get("生技").labelX < 410);
 });
 
-test("v2.0 UI controls exist across all modules", () => {
+test("v2.1 UI controls exist across all modules", () => {
   for (const id of [
-    "premarketToggleBtn", "premarketBanner", "replayDateSelect", "replayBanner", "replayResetBtn",
+    "freshnessBadge", "freshnessDot", "freshnessText",
+    "premarketToggleBtn", "premarketBanner", "premarketFreshnessAlert", "premarketBleedAlert",
+    "replayDateSelect", "replayBanner", "replayResetBtn",
     "sentimentScaleBtn", "breadthScaleBtn", "microstructureGrid", "bearSplitBox",
     "boardTabPills", "filterLiquidStreakChk", "copyBoardCodesBtn", "pulseToast",
-    "calibTabPills", "twinsPane", "vipDumpWatchlistBody", "vipPremiumCompareBody",
+    "calibTabPills", "twinsPane", "vipDumpWatchlistBody", "vipDumpTierSummary", "vipPremiumCompareBody",
     "rrgScopePills", "subthemesEditorialNote", "rrgFilterPills",
-    "usCondMatrixBox", "sblSummaryBar", "macroModePills",
+    "usCondMatrixBox", "sblSummaryBar", "macroSlopeNote", "macroModePills",
   ]) {
-    assert.match(indexHtml, new RegExp(`id="${id}"`), `Missing v2.0 element #${id}`);
+    assert.match(indexHtml, new RegExp(`id="${id}"`), `Missing v2.1 element #${id}`);
   }
   assert.match(indexHtml, /data-mmode="maint"/);
   assert.match(indexHtml, /data-rscope="subthemes"/);
@@ -433,7 +437,7 @@ test("v2.0 UI controls exist across all modules", () => {
   assert.match(appJs, /execCommand\??\.?\(\s*["']copy["']\s*\)/);
 });
 
-test("daily_pulse.yml v2.0 contains 3 sister checkouts, holiday skip gate, official macro sync, and lock", () => {
+test("daily_pulse.yml v2.1 enforces 3 sister checkouts, holiday skip, <370KB / <50KB and mtime=0 CI guard", () => {
   assert.match(workflowYml, /cron:\s*['"]25 14 \* \* 1-5['"]/);
   assert.match(workflowYml, /group:\s*tw-pulse-data-lock/);
   assert.match(workflowYml, /ref:\s*main/);
@@ -445,30 +449,35 @@ test("daily_pulse.yml v2.0 contains 3 sister checkouts, holiday skip gate, offic
   assert.match(workflowYml, /backfill_macro\.py --daily-incremental/);
   assert.match(workflowYml, /unittest discover/);
   assert.match(workflowYml, /node --test tests\/test_frontend\.mjs/);
+  assert.match(workflowYml, /370 \* 1024/);
+  assert.match(workflowYml, /50 \* 1024/);
+  assert.match(workflowYml, /mtime == 0/);
   assert.match(workflowYml, /git pull --rebase --autostash origin main/);
 });
 
-test("backfill_macro.yml v2.0 contains 6h cron, shared lock, timeout, --max-minutes, and auto-brake", () => {
+test("backfill_macro.yml v2.1 enforces 6h cron, shared lock, auto-brake, <370KB and mtime=0 guard", () => {
   assert.match(backfillYml, /cron:\s*['"]40 \*\/6 \* \* \*['"]/);
   assert.match(backfillYml, /group:\s*tw-pulse-data-lock/);
   assert.match(backfillYml, /timeout-minutes:\s*25/);
   assert.match(backfillYml, /--max-minutes/);
   assert.match(backfillYml, /twseMaintRatio/);
   assert.match(backfillYml, /need_run/);
+  assert.match(backfillYml, /370 \* 1024/);
+  assert.match(backfillYml, /mtime == 0/);
 });
 
-test("v2.0 version is synced across code, manifest, workflows, and docs", () => {
+test("v2.1 version is synced across code, manifest, workflows, and docs", () => {
   const { api } = loadAppSandbox();
-  assert.equal(api.APP_VERSION, "2.0");
-  assert.match(indexHtml, /v2\.0/);
-  assert.match(manifestJson.name, /v2\.0/);
+  assert.equal(api.APP_VERSION, "2.1");
+  assert.match(indexHtml, /v2\.1/);
+  assert.match(manifestJson.name, /v2\.1/);
   assert.equal(manifestJson.short_name, "動能水溫");
-  assert.match(workflowYml, /v2\.0/);
-  assert.match(backfillYml, /v2\.0/);
+  assert.match(workflowYml, /v2\.1/);
+  assert.match(backfillYml, /v2\.1/);
   assert.match(reqTxt, /requests==2\.32\.3/);
-  assert.ok(agentsMd.includes("tw_pulse_*") && agentsMd.includes("v2.0"));
-  assert.ok(memoryMd.includes("v2.0"));
-  assert.ok(readmeMd.includes("v2.0"));
+  assert.ok(agentsMd.includes("tw_pulse_*") && agentsMd.includes("v2.1"));
+  assert.ok(memoryMd.includes("v2.1"));
+  assert.ok(readmeMd.includes("v2.1"));
 });
 
 test("formatNum and formatPct handle nulls without NaN", () => {
@@ -483,3 +492,112 @@ test("renderRrgChart uses dynamic centered axis bounds (100 - maxDev / 100 + max
   assert.match(appJs, /min:\s*100\s*-\s*maxDev,\s*max:\s*100\s*\+\s*maxDev/);
   assert.doesNotMatch(appJs, /min:\s*92,\s*max:\s*108/);
 });
+
+test("noticeDisposalBadgeHtml renders [注意], [處置中], [明日出關](sky), and [明日處置] cleanly", () => {
+  const { api } = loadAppSandbox();
+  const rel = api.noticeDisposalBadgeHtml(1, "release", "12/28");
+  assert.match(rel, /\[明日出關\]/);
+  assert.match(rel, /tw-sky-bg/);
+  assert.doesNotMatch(rel, /tw-down-bg/);
+  assert.match(rel, /\[注意\]/);
+
+  const act = api.noticeDisposalBadgeHtml(0, "active", "12/31");
+  assert.match(act, /\[處置中\]/);
+  assert.match(act, /tw-up-bg/);
+  assert.doesNotMatch(act, /\[注意\]/);
+
+  const ent = api.noticeDisposalBadgeHtml(0, "enter", "01/05");
+  assert.match(ent, /\[明日處置\]/);
+  assert.equal(api.noticeDisposalBadgeHtml(0, null, null), "");
+});
+
+test("lowSampleBadgeHtml flags n < 15 with 低樣本參考 and hides for n >= 15", () => {
+  const { api } = loadAppSandbox();
+  assert.match(api.lowSampleBadgeHtml(14), /低樣本參考/);
+  assert.match(api.lowSampleBadgeHtml(0), /低樣本參考/);
+  assert.equal(api.lowSampleBadgeHtml(15), "");
+  assert.equal(api.lowSampleBadgeHtml(120), "");
+});
+
+test("evaluatePremarketBleedWarning & 2D buildPremarketBrief trigger 拉積盤抽血 alert on high temp + US/TSM surge", () => {
+  const { api } = loadAppSandbox();
+  assert.equal(api.mapTempState3("ice"), "low");
+  assert.equal(api.mapTempState3("startup"), "low");
+  assert.equal(api.mapTempState3("main_rally"), "mid");
+  assert.equal(api.mapTempState3("climax"), "high");
+  assert.equal(api.mapTempState3("ebb"), "high");
+
+  assert.equal(api.classifyUsScenario2d(2.0, 4.2, 1.0), "tsm_bleed");
+  assert.equal(api.classifyUsScenario2d(2.0, 1.5, 1.4), "us_surge");
+  assert.equal(api.classifyUsScenario2d(-2.1, -1.0, -1.5), "us_drop");
+  assert.equal(api.classifyUsScenario2d(0.4, 0.5, 0.2), "us_flat");
+
+  const us = {
+    symbols: [
+      { short: "SOX", changePct: 2.3 },
+      { short: "TSM", changePct: 4.5 },
+      { short: "IXIC", changePct: 1.1 },
+      { short: "NVDA", changePct: 2.0 },
+      { short: "VIX", changePct: -4.0 },
+      { short: "USDTWD", changePct: -0.2 },
+    ],
+  };
+  const mat = {
+    temp_x_us_matrix: {
+      cells: [
+        { temp_state: "high", temp_label: "高檔（高潮／退潮）", us_scenario: "tsm_bleed", us_label: "拉積盤", n: 10, low_sample: true, avg_gap: 1.2, day_up_rate: 55.0, black_k_rate: 45.0, prev_lu_close: -0.8, prev_lu_stifle: 48.0, otc_vs_taiex: -0.9 },
+      ],
+    },
+    overnight_hint: { bucket_key: "tsm_up_30", severity: "bull", summary: "昨夜美股強攻。" },
+  };
+  const briefHigh = api.buildPremarketBrief(us, {}, mat, { stage: "climax" });
+  assert.equal(briefHigh.temp3, "high");
+  assert.equal(briefHigh.usScenario2d, "tsm_bleed");
+  assert.equal(briefHigh.bleedWarning.active, true);
+  assert.equal(briefHigh.bleedWarning.level, "danger");
+  assert.match(briefHigh.bleedWarning.title, /拉積盤抽血/);
+  assert.equal(briefHigh.lowSample, true);
+  assert.equal(briefHigh.matched2d.n, 10);
+
+  const briefLow = api.buildPremarketBrief(us, {}, mat, { stage: "startup" });
+  assert.equal(briefLow.bleedWarning.active, false);
+});
+
+test("evaluateDataFreshness classifies fresh 08:30 TW, pending 22:25 TW, stale lag, holiday, and demo", () => {
+  const { api } = loadAppSandbox();
+  // Tue 2026-12-29 08:30 TW (00:30 UTC): Mon 2026-12-28 EOD is 100% fresh!
+  const f1 = api.evaluateDataFreshness("2026-12-28", "2026-12-28T22:26:00+08:00", "live", new Date("2026-12-29T00:30:00Z"), []);
+  assert.equal(f1.status, "fresh");
+  assert.equal(f1.stale, false);
+
+  // Tue 2026-12-29 22:20 TW (14:20 UTC): Mon 2026-12-28 is in pending publish window
+  const f2 = api.evaluateDataFreshness("2026-12-28", "", "live", new Date("2026-12-29T14:20:00Z"), []);
+  assert.equal(f2.status, "pending");
+  assert.equal(f2.stale, false);
+
+  // Tue 2026-12-29 23:00 TW (15:00 UTC): still showing 2026-12-28 -> stale!
+  const f3 = api.evaluateDataFreshness("2026-12-28", "", "live", new Date("2026-12-29T15:00:00Z"), []);
+  assert.equal(f3.status, "stale");
+  assert.equal(f3.stale, true);
+  assert.equal(f3.lagDays, 1);
+
+  // Holiday test: Mon 2026-12-28 08:30 TW with Fri 2026-12-25 holiday -> Thu 2026-12-24 is fresh!
+  const f4 = api.evaluateDataFreshness("2026-12-24", "", "live", new Date("2026-12-28T00:30:00Z"), ["2026-12-25"]);
+  assert.equal(f4.status, "fresh");
+  assert.equal(f4.stale, false);
+
+  // Offline demo never shows stale error
+  const f5 = api.evaluateDataFreshness("2026-10-01", "", "demo", new Date("2026-12-29T00:30:00Z"), []);
+  assert.equal(f5.status, "demo");
+  assert.equal(f5.stale, false);
+});
+
+test("macro charts include 2026/11/24 130%->120% step line, settlement markers, and MTX+0.2xTMF retail composite", () => {
+  assert.match(appJs, /11\/24新制追繳 120%/);
+  assert.match(appJs, /舊制追繳 130%/);
+  assert.match(appJs, /makeSettlementMarkerPlugin/);
+  assert.match(appJs, /is_settlement === 1/);
+  assert.match(appJs, /retailEqRatio/);
+  assert.match(appJs, /MTX\+0\.2×TMF/);
+});
+
