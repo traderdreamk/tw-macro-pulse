@@ -19,7 +19,7 @@
   - 2026/11/24 起法定整戶融資維持率追繳門檻已自 `130%` 調降至 `120%`（2027 實盤斷頭極端區對應下移至 `130%～138%`，舊制為 `140%～148%`），UI 與圖表須誠實註記並繪製階梯切換線。
 - **台灣視覺、隱私與資安規範**：
   - 嚴格遵守台股色票（**紅漲／賺／買超、綠跌／賠／賣超**）；多頭籌碼訊號（如 `籌碼共振`／`承接洗盤`／`[明日出關]`／`虧錢止血`）採天藍色票，避免與台股跌勢綠色混淆。
-  - 預設深色自營交易室主題並支援淺色切換。
+  - 預設深色靜奢（Quiet Luxury `v8.0`）主題並支援淺色切換（舊版經典介面永久備份於 tag `v2.2-classic-ui-backup`）。
   - `localStorage` **僅允許寫入 `tw_pulse_*` 前綴鍵**（讀姊妹站 `tw_v25_theme`、`tw_v25_watchlist`、`tw_v37_holdings`、`tw_v55_custom_groups` 僅限 `try/catch` 唯讀）。
   - 保留 `noindex, nofollow, noarchive, nosnippet`、`googlebot`、`referrer="no-referrer"` 與 `robots.txt`。
   - 嚴禁 `alert()`、`confirm()`、`prompt()`、行內 `onclick=` 與暴露 GitHub Repo / Actions 按鈕。
@@ -35,5 +35,5 @@
 1. `python3 -m py_compile scripts/*.py tests/*.py`
 2. `python3 -m unittest discover -s tests -v`（v2.2 基準 ≥ 73 項）
 3. `node --check assets/app.js && node --check assets/demo_bundle.js`
-4. `node --test tests/test_frontend.mjs`（v2.2 基準 ≥ 48 項）
+4. `node --test tests/test_frontend.mjs`（v2.3 基準 ≥ 54 項）
 5. Playwright 雙視口（`1280×800` 與 `375×620`）真實幾何與 0 錯誤驗收。

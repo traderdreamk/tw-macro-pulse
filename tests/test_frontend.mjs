@@ -468,18 +468,18 @@ test("backfill_macro.yml v2.2 enforces 6h cron, shared lock, auto-brake, <370KB 
   assert.match(backfillYml, /mtime == 0/);
 });
 
-test("v2.2 version is synced across code, manifest, workflows, and docs", () => {
+test("v2.3 frontend version is synced across code, manifest, and docs (backend workflows stay v2.2)", () => {
   const { api } = loadAppSandbox();
-  assert.equal(api.APP_VERSION, "2.2");
-  assert.match(indexHtml, /v2\.2/);
-  assert.match(manifestJson.name, /v2\.2/);
+  assert.equal(api.APP_VERSION, "2.3");
+  assert.match(indexHtml, /v2\.3/);
+  assert.match(manifestJson.name, /v2\.3/);
   assert.equal(manifestJson.short_name, "動能水溫");
   assert.match(workflowYml, /v2\.2/);
   assert.match(backfillYml, /v2\.2/);
   assert.match(reqTxt, /requests==2\.32\.3/);
-  assert.ok(agentsMd.includes("tw_pulse_*") && agentsMd.includes("v2.2"));
-  assert.ok(memoryMd.includes("v2.2"));
-  assert.ok(readmeMd.includes("v2.2"));
+  assert.ok(agentsMd.includes("tw_pulse_*") && agentsMd.includes("v2.2-classic-ui-backup"));
+  assert.ok(memoryMd.includes("v2.3") && memoryMd.includes("v2.2-classic-ui-backup"));
+  assert.ok(readmeMd.includes("v2.3") && readmeMd.includes("v2.2-classic-ui-backup"));
 });
 
 test("formatNum and formatPct handle nulls without NaN", () => {
@@ -663,5 +663,110 @@ test("maint tab note and chart annotate 2027 130%-138% new-regime capitulation z
   assert.match(appJs, /130%～138%/);
   assert.match(appJs, /140%～148%/);
   assert.match(appJs, /2027新制斷頭極端區/);
+});
+
+test("v2.3 #copyBriefingPromptBtn exists with responsive labels and toast/focus binding", () => {
+  assert.match(indexHtml, /id="copyBriefingPromptBtn"/);
+  assert.match(indexHtml, /晨會報告 Prompt/);
+  assert.match(indexHtml, /晨會/);
+  assert.match(appJs, /getElementById\("copyBriefingPromptBtn"\)\?\.addEventListener\("click"/);
+  assert.match(appJs, /btn\.focus\(\)/);
+});
+
+test("v2.3 Quiet Luxury v8.0 dual-theme CSS variables and font preconnect exist", () => {
+  assert.match(indexHtml, /fonts\.googleapis\.com/);
+  assert.match(indexHtml, /fonts\.gstatic\.com/);
+  for (const token of [
+    "--ql-bg: #F6F5F1",
+    "--ql-surface: #FFFFFF",
+    "--ql-surface-2: #F0EFEA",
+    "--ql-border: #E6E4DD",
+    "--ql-text: #141518",
+    "--ql-text-2: #6F6D66",
+    "--ql-cta-bg: #141518",
+    "--ql-up: #B91C1C",
+    "--ql-down: #15803D",
+    "--ql-bg: #090A0D",
+    "--ql-surface: #111318",
+    "--ql-border: #23262F",
+    "--ql-text: #F3F4F6",
+    "--ql-up: #F87171",
+    "--ql-down: #4ADE80",
+  ]) {
+    assert.ok(indexHtml.includes(token), `Missing Quiet Luxury token: ${token}`);
+  }
+  assert.match(appJs, /#F6F5F1/);
+  assert.match(appJs, /#090A0D/);
+});
+
+test("buildMacroBriefingPrompt includes all 7 chapters, 4 charts, and cross-AI packaging protocol", () => {
+  const { api } = loadAppSandbox();
+  const prompt = api.buildMacroBriefingPrompt(globalThis.DEMO_PULSE_SUMMARY);
+  for (const ch of ["①", "②", "③", "④", "⑤", "⑥", "⑦"]) {
+    assert.ok(prompt.includes(ch), `Missing chapter marker ${ch}`);
+  }
+  assert.match(prompt, /4 張數據視覺化圖表/);
+  assert.match(prompt, /水溫與寬度雙軌圖/);
+  assert.match(prompt, /美股情境勝率圖/);
+  assert.match(prompt, /次題材輪動熱度圖/);
+  assert.match(prompt, /明日 09:00 純隔日沖風險分佈圖/);
+  assert.match(prompt, /Claude Artifacts/);
+  assert.match(prompt, /Gemini Canvas/);
+  assert.match(prompt, /ChatGPT/);
+  assert.match(prompt, /純文字環境/);
+  assert.match(prompt, /#F6F5F1/);
+});
+
+test("buildMacroBriefingPrompt packs real verified hard data across all modules", () => {
+  const { api } = loadAppSandbox();
+  const sample = {
+    trade_date: "2026-12-29",
+    position_guide: { tier: "half", label: "🟡 先鋒試探", pct_label: "40%～60%", max_slots: 3, taiex_vs_ma20: 1.18, taiex_vs_ma60: -7.35, capitulation_override: true, override_note: "⚡ 極端斷頭反核觸發", reason: "試探" },
+    playbook: { temperature: 58.2, temp_ema3: 55.4, temp_ema3_delta_5d: 3.1, stage_label: "🌱 啟動", bear_override: false, temp_breakdown: [{ label: "漲停動能", weight_pct: 20, raw_display: "32/2", score: 65, weighted_pts: 13 }] },
+    latest: { pct_ma20: 59.4, lu: 32, ld: 2, broken: 11, lock_rate: 74.4, max_streak: 4, max_streak_raw: 5 },
+    historical_twins: { summary: { count: 5, avg_t1_lu_ret: 2.08, avg_t3_lu_ret: 4.02, avg_t5_lu_ret: 5.03, t3_win_rate: 100.0 } },
+    macro: {
+      us_market: { symbols: [{ short: "SOX", changePct: 2.1 }, { short: "TSM", changePct: 4.3 }] },
+      us_cond_matrix: { overnight_hint: { us_bars_accumulated: 2, sox_pct: 2.1, tsm_pct: 4.3, ixic_pct: 1.0, vix: 15.2, matched_2d_cell: { temp_label: "高檔", us_label: "拉積盤", n: 12, avg_gap: 0.9, black_k_rate: 48.0, prev_lu_stifle: 35.0 }, bleed_warning: { active: true, title: "拉積盤抽血", detail: "留意開高" } } },
+      futures_slopes: { crosses_settlement: true, tmf_eq_share_pct: 38.7, metrics: { txForeignOiNet: { latest: -95000, raw_5d_chg: 1200, clean_post_settle_chg: -300 }, retailEqRatio: { latest: 22.1, raw_5d_chg: -1.5, clean_post_settle_chg: -0.8 } } },
+      maint_regime: { latest_twse: 158.1, latest_otc: 155.2, latest_all: 157.4, buffer_to_call_pp: 38.1 },
+      coverage: { fields: { twseMaintRatio: { pctile: 42 } } },
+      sbl_summary: { latest_date: "2026-12-29", valid_days: 5, latest_balance_lots: 19000000, latest_chg_lots: -9900, streak_dir: "cover", streak_days: 1 },
+    },
+    mainline: { label: "🔥 主線明確", hhi: 1491.9, top3_share_pct: 57.0 },
+    sectors: [{ name: "通信網路業", short5: { quad: "leading" }, lu_cnt: 5, turnover_share_pct: 12.1, turnover_share_delta_5d: 1.2, chip_tag_label: "🔹 籌碼共振", vip_smart_net_yi: 8.5 }],
+    subthemes: [{ name: "CPO 矽光子／光通訊", short5: { quad: "improving" }, lu_cnt: 2, turnover_share_pct: 14.9, turnover_share_delta_5d: 1.57, chip_tag_label: "🔹 籌碼共振", vip_smart_net_yi: 15.7 }],
+    microstructure: { high_board_nuke: { today_base: 2, today_nuke_cnt: 0, today_cont_cnt: 1, avg20_nuke_rate: 15.0 }, promotion_funnel: { latest: { p12: 20.0, p23: 33.3, p3p: 50.0 } }, loss_bleed_turnaround: { bleed_label: "虧錢收斂", today: { broken_repair_rate: 45.0, ld_antinuke_rate: 50.0 }, ma5: { broken_repair_rate: 37.9, ld_antinuke_rate: 34.0 } } },
+    vip: { dump_watchlist: [{ code: "5353", name: "台林", risk_tier_label: "🔴 紅燈：孤軍高危", dt_pure_net_yi: 0.33, dt_pure_vol_share_pct: 10.8, amplitude_pct: 5.9, smart_net_yi: 0.0, nt: 1, dp: "release", dp_end: "12/30" }] },
+    streak_leaders: [{ code: "3259", name: "鑫創", dp: "active", dp_end: "12/31", is_disposal: true }],
+    events_upcoming: [{ date: "2027-01-01", trading_days: 1, title: "休市：元旦", note: "降槓桿" }],
+  };
+  const prompt = api.buildMacroBriefingPrompt(sample);
+  for (const snippet of [
+    "2026-12-29", "🟡 先鋒試探", "⚡ 極端斷頭反核觸發",
+    "+4.02%", "拉積盤抽血", "-95,000 口", "38.7%",
+    "158.10%", "19,000,000 張", "CPO 矽光子／光通訊",
+    "5353 台林", "🔴 紅燈：孤軍高危", "3259 鑫創(~12/31)",
+    "5353 台林(12/30出關)", "休市：元旦",
+  ]) {
+    assert.ok(prompt.includes(snippet), `Missing hard data snippet: ${snippet}`);
+  }
+});
+
+test("buildMacroBriefingPrompt degrades gracefully to N/A on empty or null input", () => {
+  const { api } = loadAppSandbox();
+  for (const bad of [null, undefined, {}, { trade_date: "2026-12-31" }]) {
+    const out = api.buildMacroBriefingPrompt(bad);
+    assert.equal(typeof out, "string");
+    assert.ok(out.length > 200);
+    assert.ok(out.includes("N/A"));
+    assert.ok(!out.includes("undefined"));
+    assert.ok(!out.includes("NaN"));
+  }
+});
+
+test("v2.3 security audit confirms zero inline onclick and zero alert/confirm/prompt", () => {
+  assert.doesNotMatch(indexHtml, /\bonclick\s*=/i);
+  assert.doesNotMatch(appJs, /\b(?:alert|confirm|prompt)\s*\(/);
 });
 

@@ -1,4 +1,4 @@
-# tw-macro-pulse — 台股動能水溫與資金輪動戰情室 v2.2
+# tw-macro-pulse — 台股動能水溫與資金輪動戰情室 v2.3
 
 個人台股生態鏈第 3 站（`$0/月` 純靜態架構：Python + GitHub Actions + GitHub Pages），定位為動能鎖漲交易者的「**每日盤後作戰水溫計 ＋ 族群資金輪動雷達 ＋ 盤前美股勝率矩陣中心**」。
 
@@ -6,6 +6,11 @@
 - 姊妹站 2：[`tw-backtest-lab`](https://traderdreamk.github.io/tw-backtest-lab/)（6.3 年全市場歷史日 K、官方除權息減資、19 策略評分卡、借券歷史）
 - 本站：[`tw-macro-pulse`](https://traderdreamk.github.io/tw-macro-pulse/)
 - 姊妹站 4：[`tw-fundamental-lab`](https://traderdreamk.github.io/tw-fundamental-lab/)（白話基本面健檢與財報排雷 API）
+
+## v2.3 投資長晨會報告 Prompt ＋ Quiet Luxury 深淺雙主題
+- **一鍵複製「📑 晨會報告 Prompt」**：頂部 `#copyBriefingPromptBtn` 打包已驗證官方硬數據，要求 AI 以《台股盤前晨會／每週策略備忘錄》輸出 **7 大章節 ＋ 4 張視覺化圖表 ＋ 跨 AI 環境自適應成檔協議**（Claude Artifacts / Gemini Canvas 單檔 Quiet Luxury 淺色可印 PDF HTML、ChatGPT Python 下載、純文字 Markdown + HTML）。
+- **Quiet Luxury `v8.0` 靜奢雙主題**：同步主站深淺色票變數（`--ql-bg`、`--ql-surface`、`--ql-border`、`--ql-up`、`--ql-down`）與 `10px～12px` 俐落微圓角、`1px` 細實線卡片。
+- **經典介面備份還原**：改版前已建立永久 tag `v2.2-classic-ui-backup`，可隨時以 `git checkout v2.2-classic-ui-backup -- index.html assets/app.js` 還原。
 
 ## v2.2 2027 四階倉位紅綠燈 ＋ 120% 新制斷頭區校準
 - **2027 四階倉位紅綠燈（首屏＋跨站 API）**：依 8 年實證校準大盤季線／月線、20MA 寬度與水溫階段輸出 `🟢 全速進攻（100% / 5 檔，高潮控倉 80% / 4 檔）`、`🟡 先鋒試探（40%～60% / 2～3 檔）`、`🟠 慢熊假反彈警戒（0%～20% / 0～1 檔）`、`🔴 強制煞車（0% / 0 檔）`。

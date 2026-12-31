@@ -1,8 +1,8 @@
-/* 台股動能水溫與資金輪動戰情室 — 前端主程式 (v2.2) */
+/* 台股動能水溫與資金輪動戰情室 — 前端主程式 (v2.3) */
 (function () {
   "use strict";
 
-  const APP_VERSION = "2.2";
+  const APP_VERSION = "2.3";
   const LOW_SAMPLE_THRESHOLD = 15;
   const MAINT_REGIME_CHANGE_DATE = "2026-11-24";
   const SCREENER_BASE = "https://traderdreamk.github.io/tw-stock-screener/";
@@ -607,16 +607,16 @@
   function chartThemeColors() {
     const dark = isDark();
     return {
-      text: dark ? "#cbd5e1" : "#334155",
-      muted: dark ? "#94a3b8" : "#64748b",
-      grid: dark ? "rgba(148, 163, 184, 0.14)" : "rgba(15, 23, 42, 0.08)",
-      up: dark ? "#fb7185" : "#e11d48",
-      down: dark ? "#34d399" : "#059669",
-      amber: dark ? "#fbbf24" : "#d97706",
-      sky: dark ? "#38bdf8" : "#0284c7",
-      tooltipBg: dark ? "rgba(15, 23, 42, 0.94)" : "rgba(255, 255, 255, 0.96)",
-      tooltipBorder: dark ? "rgba(148, 163, 184, 0.25)" : "rgba(15, 23, 42, 0.12)",
-      tooltipText: dark ? "#f8fafc" : "#0f172a",
+      text: dark ? "#F3F4F6" : "#141518",
+      muted: dark ? "#9499A6" : "#6F6D66",
+      grid: dark ? "rgba(148, 153, 166, 0.14)" : "rgba(20, 21, 24, 0.07)",
+      up: dark ? "#F87171" : "#B91C1C",
+      down: dark ? "#4ADE80" : "#15803D",
+      amber: dark ? "#FBBF24" : "#B45309",
+      sky: dark ? "#38BDF8" : "#0284C7",
+      tooltipBg: dark ? "rgba(17, 19, 24, 0.96)" : "rgba(255, 255, 255, 0.98)",
+      tooltipBorder: dark ? "#23262F" : "#E6E4DD",
+      tooltipText: dark ? "#F3F4F6" : "#141518",
     };
   }
 
@@ -625,8 +625,8 @@
   }
 
   function setPillActive(selector, attrName, activeVal) {
-    const activeCls = ["bg-rose-600", "text-white", "shadow-sm"];
-    const idleCls = ["text-slate-600", "dark:text-slate-300", "hover:bg-slate-300/60", "dark:hover:bg-slate-700/60"];
+    const activeCls = ["bg-[#141518]", "text-white", "dark:bg-[#F3F2EE]", "dark:text-[#090A0D]"];
+    const idleCls = ["text-[#6F6D66]", "dark:text-[#9499A6]", "hover:bg-[#E6E4DD]/60", "dark:hover:bg-[#23262F]/80"];
     document.querySelectorAll(selector).forEach((btn) => {
       const match = btn.getAttribute(attrName) === activeVal;
       btn.setAttribute("aria-pressed", match ? "true" : "false");
@@ -652,6 +652,8 @@
     else root.classList.add("dark");
     const meta = document.querySelector?.('meta[name="color-scheme"]');
     if (meta?.setAttribute) meta.setAttribute("content", m);
+    const tcMeta = document.querySelector?.('meta[name="theme-color"]');
+    if (tcMeta?.setAttribute) tcMeta.setAttribute("content", m === "light" ? "#F6F5F1" : "#090A0D");
     const icon = document.getElementById("themeIcon");
     if (icon) icon.textContent = m === "light" ? "🌙" : "☀️";
     safeSetPulseStorage("tw_pulse_theme", m);
@@ -2554,8 +2556,199 @@
     if (typeof lucide !== "undefined" && lucide.createIcons) lucide.createIcons();
   }
 
+  /* ---------------- v2.3 一鍵複製「投資長晨會／每週覆盤」報告 Prompt ---------------- */
+  function _bpFmt(v, digits = 2, signed = false, suffix = "") {
+    if (v === null || v === undefined || v === "" || !Number.isFinite(Number(v))) return "N/A";
+    const n = Number(v);
+    const sign = signed && n > 0 ? "+" : "";
+    return `${sign}${n.toFixed(digits)}${suffix}`;
+  }
+
+  function _bpInt(v, signed = false, suffix = "") {
+    if (v === null || v === undefined || v === "" || !Number.isFinite(Number(v))) return "N/A";
+    const n = Math.round(Number(v));
+    const sign = signed && n > 0 ? "+" : "";
+    return `${sign}${n.toLocaleString("en-US")}${suffix}`;
+  }
+
+  function _bpTopThemes(list, limit = 5) {
+    const arr = Array.isArray(list) ? list : [];
+    const ranked = arr
+      .filter((x) => x && (x.short5?.quad === "leading" || x.short5?.quad === "improving" || x.swing20?.quad === "leading" || x.swing20?.quad === "improving"))
+      .sort((a, b) => (Number(b.turnover_share_delta_5d ?? 0) - Number(a.turnover_share_delta_5d ?? 0)) || (Number(b.lu_cnt ?? 0) - Number(a.lu_cnt ?? 0)))
+      .slice(0, limit);
+    const pick = ranked.length ? ranked : arr.slice(0, limit);
+    if (!pick.length) return "  - N/A";
+    return pick.map((x) => {
+      const q5 = x.short5?.quad || x.swing20?.quad || "N/A";
+      return `  - ${x.name || "N/A"}｜象限 ${q5}｜漲停 ${_bpInt(x.lu_cnt)}｜成交佔比 ${_bpFmt(x.turnover_share_pct, 1, false, "%")}（5日 ${_bpFmt(x.turnover_share_delta_5d, 2, true, "pp")}）｜籌碼標籤：${x.chip_tag_label || "一般"}｜VIP聰明錢 ${_bpFmt(x.vip_smart_net_yi, 2, true, "億")}`;
+    }).join("\n");
+  }
+
+  function _bpCollectTagStocks(summary) {
+    const seen = new Set();
+    const notices = [];
+    const disposals = [];
+    const releases = [];
+    const pools = [
+      ...(Array.isArray(summary?.streak_leaders) ? summary.streak_leaders : []),
+      ...(Array.isArray(summary?.first_board_top15) ? summary.first_board_top15 : []),
+      ...(Array.isArray(summary?.broken_board_top15) ? summary.broken_board_top15 : []),
+      ...(Array.isArray(summary?.vip?.dump_watchlist) ? summary.vip.dump_watchlist : []),
+    ];
+    for (const item of pools) {
+      if (!item || !item.code) continue;
+      const key = `${item.code}:${item.dp || ""}:${item.nt || 0}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const label = `${item.code} ${item.name || ""}`.trim();
+      if (item.dp === "release") releases.push(`${label}${item.dp_end ? `(${item.dp_end}出關)` : ""}`);
+      else if (item.dp === "active" || item.dp === "enter" || item.is_disposal) disposals.push(`${label}${item.dp_end ? `(~${item.dp_end})` : ""}`);
+      if (item.nt) notices.push(label);
+    }
+    return {
+      notices: notices.length ? notices.slice(0, 12).join("、") : "N/A",
+      disposals: disposals.length ? disposals.slice(0, 12).join("、") : "N/A",
+      releases: releases.length ? releases.slice(0, 10).join("、") : "N/A",
+    };
+  }
+
+  function buildMacroBriefingPrompt(summary) {
+    const s = (summary && typeof summary === "object") ? summary : {};
+    const dt = s.trade_date || "N/A";
+    const pg = s.position_guide || {};
+    const pb = s.playbook || {};
+    const lt = s.latest || {};
+    const tw = s.historical_twins?.summary || {};
+    const mac = s.macro || {};
+    const usm = mac.us_market || {};
+    const oh = mac.us_cond_matrix?.overnight_hint || {};
+    const m2d = oh.matched_2d_cell || {};
+    const bleed = oh.bleed_warning || {};
+    const fs = mac.futures_slopes || {};
+    const fm = fs.metrics || {};
+    const mr = mac.maint_regime || {};
+    const cf = mac.coverage?.fields || {};
+    const sbl = mac.sbl_summary || {};
+    const micro = s.microstructure || {};
+    const hbn = micro.high_board_nuke || {};
+    const pf = micro.promotion_funnel || {};
+    const lb = micro.loss_bleed_turnaround || {};
+    const vip = s.vip || {};
+    const ml = s.mainline || {};
+    const dumpList = Array.isArray(vip.dump_watchlist) ? vip.dump_watchlist.slice(0, 10) : [];
+    const usSyms = Array.isArray(usm.symbols) ? usm.symbols.slice(0, 7) : [];
+    const evs = Array.isArray(s.events_upcoming) ? s.events_upcoming.slice(0, 10) : [];
+    const tags = _bpCollectTagStocks(s);
+
+    const breakdownLines = (Array.isArray(pb.temp_breakdown) && pb.temp_breakdown.length)
+      ? pb.temp_breakdown.map((b) => `  - ${b.label || b.key || "N/A"}（權重 ${b.weight_pct ?? "N/A"}%）：${b.raw_display || "N/A"} → 得分 ${_bpFmt(b.score, 1)}（加權 ${_bpFmt(b.weighted_pts, 2)}）`).join("\n")
+      : "  - N/A";
+
+    const usLines = usSyms.length
+      ? usSyms.map((u) => `${u.short || u.symbol || "N/A"} ${_bpFmt(u.changePct, 2, true, "%")}`).join("｜")
+      : "N/A";
+
+    const dumpLines = dumpList.length
+      ? dumpList.map((d, i) => `  ${i + 1}. ${d.code || "N/A"} ${d.name || ""}｜${d.risk_tier_label || d.risk_tier || "N/A"}｜純14買超 ${_bpFmt(d.dt_pure_net_yi, 2, true, "億")}｜純佔總量 ${_bpFmt(d.dt_pure_vol_share_pct, 1, false, "%")}｜振幅 ${_bpFmt(d.amplitude_pct, 1, false, "%")}｜聰明錢 ${_bpFmt(d.smart_net_yi, 2, true, "億")}`).join("\n")
+      : "  - N/A";
+
+    const evLines = evs.length
+      ? evs.map((e) => `  - ${e.date || "N/A"}（倒數 ${_bpInt(e.trading_days, false, " 交易日")}）｜${e.title || "N/A"}｜${e.note || ""}`).join("\n")
+      : "  - N/A";
+
+    const recentTail = (Array.isArray(s.recent_series) ? s.recent_series.slice(-10) : []);
+    const tailStr = recentTail.length
+      ? recentTail.map((r) => `${(r.d || "").slice(5)}(水溫${_bpFmt(r.temp_ema3 ?? r.temp, 1)}/20MA${_bpFmt(r.pct_ma20, 1)}%)`).join(" → ")
+      : "N/A";
+
+    return [
+      `你現在是【外資首席策略師 × 台股自營交易長】，請依據下方「已驗證官方量化硬數據」（基準交易日：${dt}），撰寫一份機構級《台股盤前晨會／每週策略備忘錄》。`,
+      `嚴格紀律：只能引用下方提供的真實數字，缺值請誠實寫「N/A」，禁止自行杜撰價格、籌碼或目標價；所有顏色規範遵守台股「紅漲／買超、綠跌／賣超」。`,
+      ``,
+      `━━━━━━━━━━━━━━━━━━━━`,
+      `【已驗證官方硬數據包（基準日：${dt}）】`,
+      `━━━━━━━━━━━━━━━━━━━━`,
+      ``,
+      `1. 2027 四階倉位紅綠燈（position_guide）`,
+      `- 檔位：${pg.label || "N/A"}（tier=${pg.tier || "N/A"}）｜建議倉位：${pg.pct_label || "N/A"}｜上限檔數：${pg.max_slots ?? "N/A"} 檔`,
+      `- TAIEX vs 20MA：${_bpFmt(pg.taiex_vs_ma20, 2, true, "%")}｜vs 60MA：${_bpFmt(pg.taiex_vs_ma60, 2, true, "%")}｜20MA寬度：${_bpFmt(lt.pct_ma20, 1, false, "%")}`,
+      `- 斷頭反核破格解鎖（capitulation_override）：${pg.capitulation_override ? `是（${pg.override_note || ""}）` : "否"}`,
+      `- 系統判定理由：${pg.reason || "N/A"}`,
+      ``,
+      `2. 5 因子動能水溫與 7 維歷史鏡像`,
+      `- 水溫：${_bpFmt(pb.temperature, 1)} / 100｜EMA3：${_bpFmt(pb.temp_ema3, 1)}（5日 ${_bpFmt(pb.temp_ema3_delta_5d ?? pb.temp_delta_5d, 1, true)}）｜階段：${pb.stage_label || pb.stage || "N/A"}｜空頭降階 bear_override：${pb.bear_override ? "是" : "否"}`,
+      `- 近 10 日水溫與寬度軌跡：${tailStr}`,
+      breakdownLines,
+      `- 7 維歷史鏡像（n=${tw.count ?? "N/A"}）：平均 T+1 漲停 ${_bpFmt(tw.avg_t1_lu_ret, 2, true, "%")}｜T+3 ${_bpFmt(tw.avg_t3_lu_ret, 2, true, "%")}（勝率 ${_bpFmt(tw.t3_win_rate, 1, false, "%")}）｜T+5 ${_bpFmt(tw.avg_t5_lu_ret, 2, true, "%")}`,
+      ``,
+      `3. 隔夜美股 7 標的連假累計報酬 × 2D 條件勝率矩陣`,
+      `- 美股快照：${usLines}`,
+      `- 休市累計天數：${oh.us_bars_accumulated ?? "N/A"} 日｜SOX ${_bpFmt(oh.sox_pct, 2, true, "%")}｜TSM ADR ${_bpFmt(oh.tsm_pct, 2, true, "%")}｜IXIC ${_bpFmt(oh.ixic_pct, 2, true, "%")}｜VIX ${_bpFmt(oh.vix, 2)}`,
+      `- 2D 命中桶：${m2d.temp_label || oh.temp_state_label || "N/A"} × ${m2d.us_label || oh.us_scenario_2d || "N/A"}（n=${m2d.n ?? oh.n ?? "N/A"}）｜預期開盤 ${_bpFmt(m2d.avg_gap ?? oh.avg_gap, 2, true, "%")}｜過去開高收黑率 ${_bpFmt(m2d.black_k_rate ?? oh.black_k_rate, 1, false, "%")}｜昨漲停悶殺率 ${_bpFmt(m2d.prev_lu_stifle ?? oh.prev_lu_stifle, 1, false, "%")}`,
+      `- 拉積盤抽血預警：${bleed.active ? `⚠️ 觸發（${bleed.title || bleed.level}）：${bleed.detail || ""}` : "未觸發"}`,
+      ``,
+      `4. 4 年期權散戶、962 日官方融資維持率與借券`,
+      `- 外資台指期未平倉：${_bpInt(fm.txForeignOiNet?.latest, false, " 口")}（5日 ${_bpInt(fm.txForeignOiNet?.raw_5d_chg, true, " 口")}｜結算後純斜率 ${_bpInt(fm.txForeignOiNet?.clean_post_settle_chg, true, " 口")}）`,
+      `- 小台＋0.2×微台綜合散戶比：${_bpFmt(fm.retailEqRatio?.latest, 2, false, "%")}（微台當量佔比 ${_bpFmt(fs.tmf_eq_share_pct, 1, false, "%")}｜5日 ${_bpFmt(fm.retailEqRatio?.raw_5d_chg, 2, true, "pp")}｜結算後 ${_bpFmt(fm.retailEqRatio?.clean_post_settle_chg, 2, true, "pp")}）｜跨結算日：${fs.crosses_settlement ? "是" : "否"}`,
+      `- 官方融資維持率（2026/11/24 新制法定追繳 120%，2027 斷頭極端區 130%～138%）：上市 ${_bpFmt(mr.latest_twse, 2, false, "%")}｜上櫃 ${_bpFmt(mr.latest_otc, 2, false, "%")}｜全市場 ${_bpFmt(mr.latest_all, 2, false, "%")}｜百分位 ${_bpFmt(cf.twseMaintRatio?.pctile, 0, false, "%")}｜距 120% 追繳緩衝 ${_bpFmt(mr.buffer_to_call_pp, 2, true, "pp")}`,
+      `- 外資借券水位（${sbl.latest_date || "N/A"}，累積 ${sbl.valid_days ?? "N/A"} 日）：餘額 ${_bpInt(sbl.latest_balance_lots, false, " 張")}｜單日 ${_bpInt(sbl.latest_chg_lots, true, " 張")}｜連續方向 ${sbl.streak_dir || "N/A"}（${sbl.streak_days ?? "N/A"} 日）`,
+      ``,
+      `5. 3 軌資金輪動（官方 35 產業 ＆ 25 條動能次題材）`,
+      `- 主線定調：${ml.label || "N/A"}｜HHI ${_bpFmt(ml.hhi, 1)}｜Top 3 佔比 ${_bpFmt(ml.top3_share_pct, 1, false, "%")}`,
+      `- 官方 35 產業領先／改善 Top 5：`,
+      _bpTopThemes(s.sectors, 5),
+      `- 25 條細分次題材領先／改善 Top 5（編輯參考分類）：`,
+      _bpTopThemes(s.subthemes, 5),
+      ``,
+      `6. 鎖漲微結構、純 14 家隔日沖高危 Top 10 ＆ 注意處置`,
+      `- 漲停 ${_bpInt(lt.lu)}｜跌停 ${_bpInt(lt.ld)}｜炸板 ${_bpInt(lt.broken)}｜封板率 ${_bpFmt(lt.lock_rate, 1, false, "%")}｜最高連板：有效 ${_bpInt(lt.max_streak)}（名義 ${_bpInt(lt.max_streak_raw)}）`,
+      `- 晉級漏斗：1→2 板 ${_bpFmt(pf.latest?.p12 ?? lt.promo_1to2_rate, 1, false, "%")}｜2→3 板 ${_bpFmt(pf.latest?.p23 ?? lt.promo_2to3_rate, 1, false, "%")}｜3+ 板 ${_bpFmt(pf.latest?.p3p ?? lt.promo_3plus_rate, 1, false, "%")}`,
+      `- 高標核按鈕：昨日 ≥3 板基數 ${_bpInt(hbn.today_base)}｜核殺 ${_bpInt(hbn.today_nuke_cnt)}｜續板 ${_bpInt(hbn.today_cont_cnt)}｜20日核按鈕率 ${_bpFmt(hbn.avg20_nuke_rate, 1, false, "%")}`,
+      `- 虧錢止血領先指標：${lb.bleed_label || "N/A"}｜當日炸板修復率 ${_bpFmt(lb.today?.broken_repair_rate, 1, false, "%")}（5日 ${_bpFmt(lb.ma5?.broken_repair_rate, 1, false, "%")}）｜跌停反核率 ${_bpFmt(lb.today?.ld_antinuke_rate, 1, false, "%")}（5日 ${_bpFmt(lb.ma5?.ld_antinuke_rate, 1, false, "%")}）`,
+      `- 明日 09:00 純 14 家隔日沖高危 Top 10（紅燈孤軍 vs 黃燈接力）：`,
+      dumpLines,
+      `- 最新注意股：${tags.notices}`,
+      `- 處置中：${tags.disposals}`,
+      `- 明日出關：${tags.releases}`,
+      ``,
+      `7. 未來 14 天台美重大事件日曆`,
+      evLines,
+      ``,
+      `━━━━━━━━━━━━━━━━━━━━`,
+      `【報告輸出規格（嚴格遵守）】`,
+      `━━━━━━━━━━━━━━━━━━━━`,
+      `請以《台股盤前晨會／每週策略備忘錄》結構，完整輸出 **7 大章節**：`,
+      `① 總倉位指令與一句話定調（對應 2027 四階倉位紅綠燈與上限檔數）`,
+      `② 美股連假累計與拉積盤抽血劇本（含開高收黑率與權值／中小型應對）`,
+      `③ 情緒水溫、均線寬度、120% 新制融資維持率與止血領先訊號`,
+      `④ 期權外資與大小微台綜合散戶跨結算純斜率解讀`,
+      `⑤ 25 條次題材資金主線與必須避開的退潮族群`,
+      `⑥ 明日 09:00 純 14 家隔日沖倒貨與高標注意／處置攻防表`,
+      `⑦ 交易員今日／本週行動紅綠燈清單與明確禁忌（含事件避雷）`,
+      ``,
+      `【必須內建 4 張數據視覺化圖表】`,
+      `1. 水溫與寬度雙軌圖（EMA3 水溫 vs 20MA 寬度）`,
+      `2. 美股情境勝率圖（2D 命中桶開高收黑／悶殺率對照）`,
+      `3. 次題材輪動熱度圖（5 日成交比重變化與漲停家數）`,
+      `4. 明日 09:00 純隔日沖風險分佈圖（紅燈孤軍 vs 黃燈接力純買超與佔量%）`,
+      ``,
+      `【跨 AI 環境自適應成檔協議】`,
+      `- 若你在 Claude Artifacts 或 Gemini Canvas：請直接輸出「單檔 Quiet Luxury 淺色可列印 PDF HTML」（背景 #F6F5F1、卡片 #FFFFFF、邊框 #E6E4DD、主字 #141518、紅漲 #B91C1C、綠跌 #15803D），內建 Chart.js 或原生 SVG 繪製上述 4 張圖表，並含 @media print 分頁優化。`,
+      `- 若你在 ChatGPT：請用 Python 產生並提供上述單檔 HTML 報告供使用者直接下載。`,
+      `- 若在純文字環境：請先輸出精煉 Markdown 7 大章節，再附上完整單檔 HTML 原始碼供另存瀏覽。`,
+    ].join("\n");
+  }
+
   function bindControls() {
     document.getElementById("themeToggleBtn")?.addEventListener("click", () => applyTheme(isDark() ? "light" : "dark"));
+    document.getElementById("copyBriefingPromptBtn")?.addEventListener("click", async () => {
+      const btn = document.getElementById("copyBriefingPromptBtn");
+      const promptText = buildMacroBriefingPrompt(state.summary);
+      const ok = await copyTextSafe(promptText);
+      showToast(ok ? `已複製晨會／週報 Prompt（共 ${promptText.length.toLocaleString("en-US")} 字），可貼至 AI 生成報告` : "瀏覽器拒絕剪貼簿存取，請確認權限");
+      if (btn && typeof btn.focus === "function") btn.focus();
+    });
     document.getElementById("premarketToggleBtn")?.addEventListener("click", () => setPremarketOpen(!state.premarketOpen));
     document.getElementById("premarketCloseBtn")?.addEventListener("click", () => {
       setPremarketOpen(false);
@@ -2728,7 +2921,7 @@
     buildReplaySnapshot, resolveRrgLabelPositions, softClipSeries,
     fundamentalBadgeHtml, noticeDisposalBadgeHtml, lowSampleBadgeHtml,
     mapTempState3, classifyUsScenario2d, evaluatePremarketBleedWarning, evaluateDataFreshness,
-    POSITION_GUIDE_META, formatPositionGuideView,
+    POSITION_GUIDE_META, formatPositionGuideView, buildMacroBriefingPrompt,
     parseUrlDeepLink, loadPulseData, decodeLongRows, fetchLiveUsMacro,
     _getState: () => state,
   };
