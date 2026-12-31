@@ -439,7 +439,7 @@ test("v2.2 UI controls exist across all modules", () => {
   assert.match(appJs, /execCommand\??\.?\(\s*["']copy["']\s*\)/);
 });
 
-test("daily_pulse.yml v2.2 enforces 3 sister checkouts, holiday skip, <370KB / <50KB and mtime=0 CI guard", () => {
+test("daily_pulse.yml v2.3 enforces 3 sister checkouts, self-heal gate, <370KB / <50KB and mtime=0 CI guard", () => {
   assert.match(workflowYml, /cron:\s*['"]25 14 \* \* 1-5['"]/);
   assert.match(workflowYml, /group:\s*tw-pulse-data-lock/);
   assert.match(workflowYml, /ref:\s*main/);
@@ -448,6 +448,10 @@ test("daily_pulse.yml v2.2 enforces 3 sister checkouts, holiday skip, <370KB / <
   assert.match(workflowYml, /traderdreamk\/tw-fundamental-lab/);
   assert.match(workflowYml, /TW_MARKET_HOLIDAYS/);
   assert.match(workflowYml, /should_run/);
+  assert.match(workflowYml, /txForeignOiNet/);
+  assert.match(workflowYml, /mtxRetailRatio/);
+  assert.match(workflowYml, /twseMaintRatio/);
+  assert.match(workflowYml, /futures_slopes/);
   assert.match(workflowYml, /backfill_macro\.py --daily-incremental/);
   assert.match(workflowYml, /unittest discover/);
   assert.match(workflowYml, /node --test tests\/test_frontend\.mjs/);
@@ -457,25 +461,27 @@ test("daily_pulse.yml v2.2 enforces 3 sister checkouts, holiday skip, <370KB / <
   assert.match(workflowYml, /git pull --rebase --autostash origin main/);
 });
 
-test("backfill_macro.yml v2.2 enforces 6h cron, shared lock, auto-brake, <370KB and mtime=0 guard", () => {
-  assert.match(backfillYml, /cron:\s*['"]40 \*\/6 \* \* \*['"]/);
+test("backfill_macro.yml v2.3 enforces weekly Sun cron, shared lock, recent-3-day brake exclusion, <370KB and mtime=0 guard", () => {
+  assert.match(backfillYml, /cron:\s*['"]40 19 \* \* 0['"]/);
   assert.match(backfillYml, /group:\s*tw-pulse-data-lock/);
   assert.match(backfillYml, /timeout-minutes:\s*25/);
   assert.match(backfillYml, /--max-minutes/);
   assert.match(backfillYml, /twseMaintRatio/);
+  assert.match(backfillYml, /sorted\(lab_dates\)\[:-3\]/);
+  assert.match(backfillYml, /dt < today_tw/);
   assert.match(backfillYml, /need_run/);
   assert.match(backfillYml, /370 \* 1024/);
   assert.match(backfillYml, /mtime == 0/);
 });
 
-test("v2.3 frontend version is synced across code, manifest, and docs (backend workflows stay v2.2)", () => {
+test("v2.3 version is synced across code, manifest, workflows, and docs", () => {
   const { api } = loadAppSandbox();
   assert.equal(api.APP_VERSION, "2.3");
   assert.match(indexHtml, /v2\.3/);
   assert.match(manifestJson.name, /v2\.3/);
   assert.equal(manifestJson.short_name, "動能水溫");
-  assert.match(workflowYml, /v2\.2/);
-  assert.match(backfillYml, /v2\.2/);
+  assert.match(workflowYml, /v2\.3/);
+  assert.match(backfillYml, /v2\.3/);
   assert.match(reqTxt, /requests==2\.32\.3/);
   assert.ok(agentsMd.includes("tw_pulse_*") && agentsMd.includes("v2.2-classic-ui-backup"));
   assert.ok(memoryMd.includes("v2.3") && memoryMd.includes("v2.2-classic-ui-backup"));

@@ -1,9 +1,9 @@
-name: 總經融資維持率歷史分批回補 (Macro Backfill v2.2)
+name: 總經融資維持率歷史分批回補 (Macro Backfill v2.3)
 
 on:
   schedule:
-    # 每 6 小時自動補齊 2023–2025 融資維持率，補滿後自動煞車跳過
-    - cron: '40 */6 * * *'
+    # 每週日台灣時間 03:40（UTC 週日 19:40）巡檢補齊歷史維持率漏日，避免平日晚間與正式排程衝突
+    - cron: '40 19 * * 0'
   workflow_dispatch:
     inputs:
       run_finmind_4y:
@@ -73,7 +73,7 @@ jobs:
         with:
           python-version: '3.11'
 
-      - name: 自動煞車檢查（歷史維持率補滿即自動跳過）
+      - name: 自動煞車檢查（僅巡檢排除今日與近 3 交易日之歷史維持率漏日）
         id: brake
         run: |
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
@@ -83,8 +83,10 @@ jobs:
           fi
           python - <<'PY'
           import gzip, json, os
+          from datetime import datetime, timedelta, timezone
           from pathlib import Path
 
+          today_tw = datetime.now(timezone(timedelta(hours=8))).strftime("%Y-%m-%d")
           arch_p = Path("data/macro_archive.json.gz")
           days_map = {}
           if arch_p.exists():
@@ -102,8 +104,10 @@ jobs:
                   if dt >= "2023-01-01":
                       lab_dates.add(dt)
 
-          missing = [dt for dt in lab_dates if (days_map.get(dt) or {}).get("twseMaintRatio") is None]
-          print(f"Missing twseMaintRatio dates since 2023-01-01: {len(missing)}")
+          # 嚴格排除 today_tw 與最近 3 個交易日，近端日期專責交由 daily_pulse.yml 處理
+          check_dates = [dt for dt in sorted(lab_dates)[:-3] if dt < today_tw]
+          missing = [dt for dt in check_dates if (days_map.get(dt) or {}).get("twseMaintRatio") is None]
+          print(f"Historical missing twseMaintRatio dates (excluding {today_tw} & latest 3 trading days): {len(missing)}")
           need = "true" if missing else "false"
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fp:
               fp.write(f"need_run={need}\n")
@@ -169,7 +173,7 @@ jobs:
           if git diff --staged --quiet; then
             echo "本次無新回補資料變更，跳過提交"
           else
-            git commit -m "data: 分批回補融資維持率與總經歷史 (v2.2)"
+            git commit -m "data: 分批回補融資維持率與總經歷史 (v2.3)"
             for i in 1 2 3; do
               git pull --rebase --autostash origin main
               git push && exit 0

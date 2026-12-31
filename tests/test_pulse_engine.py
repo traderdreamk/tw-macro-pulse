@@ -1308,6 +1308,42 @@ class TestV22PositionGuide(unittest.TestCase):
         self.assertEqual(r_high["override_note"], "")
 
 
+class TestWorkflowGuards(unittest.TestCase):
+    def test_workflows_anti_collision_and_self_heal_guards(self):
+        wf_dir = ROOT / ".github" / "workflows"
+        backfill = (wf_dir / "backfill_macro.yml").read_text(encoding="utf-8")
+        daily = (wf_dir / "daily_pulse.yml").read_text(encoding="utf-8")
+
+        # backfill_macro.yml must run weekly Sunday 03:40 TW and exclude today_tw + latest 3 trading days
+        self.assertIn("cron: '40 19 * * 0'", backfill)
+        self.assertNotIn("40 */6 * * *", backfill)
+        self.assertIn("sorted(lab_dates)[:-3]", backfill)
+        self.assertIn("dt < today_tw", backfill)
+        self.assertIn("v2.3", backfill)
+
+        # daily_pulse.yml must self-heal when archive core fields or futures_slopes latest are None
+        self.assertIn("cron: '25 14 * * 1-5'", daily)
+        self.assertIn("txForeignOiNet", daily)
+        self.assertIn("mtxRetailRatio", daily)
+        self.assertIn("twseMaintRatio", daily)
+        self.assertIn("futures_slopes", daily)
+        self.assertIn("self-heal", daily)
+        self.assertIn("v2.3", daily)
+
+        # Ensure embedded python blocks compile cleanly (indentation check without PyYAML)
+        for text, marker in ((backfill, "python - <<'PY'"), (daily, "python - <<'PY'")):
+            parts = text.split(marker)[1:]
+            self.assertGreaterEqual(len(parts), 1)
+            for part in parts:
+                code_lines = []
+                for ln in part.splitlines()[1:]:
+                    if ln.strip() == "PY":
+                        break
+                    code_lines.append(ln)
+                dedented = "\n".join(line[10:] if line.startswith(" " * 10) else line for line in code_lines)
+                compile(dedented, "<workflow-py>", "exec")
+
+
 if __name__ == "__main__":
     unittest.main()
 

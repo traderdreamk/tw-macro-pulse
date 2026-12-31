@@ -1,4 +1,4 @@
-name: 每日盤後動能水溫更新 (Daily Pulse Sync v2.2)
+name: 每日盤後動能水溫更新 (Daily Pulse Sync v2.3)
 
 on:
   schedule:
@@ -58,7 +58,7 @@ jobs:
         with:
           python-version: '3.11'
 
-      - name: 檢查台灣休市日與上游新交易日（休市自動跳過杜絕空 Commit）
+      - name: 檢查台灣休市日、上游新交易日與核心欄位完整性（缺值自動自癒重跑）
         id: gate
         run: |
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
@@ -88,16 +88,41 @@ jobs:
           latest_lab = max(lab_dates) if lab_dates else ""
 
           cur_dt = ""
+          sum_obj = {}
           sum_p = Path("data/pulse_summary.json")
           if sum_p.exists():
-              cur_dt = str(json.loads(sum_p.read_text(encoding="utf-8")).get("trade_date") or "")
+              sum_obj = json.loads(sum_p.read_text(encoding="utf-8"))
+              cur_dt = str(sum_obj.get("trade_date") or "")
 
-          if not latest_lab or (cur_dt and latest_lab <= cur_dt):
-              print(f"Skip: no newer lab trading date (lab={latest_lab}, current={cur_dt}).")
+          missing_reasons = []
+          if latest_lab:
+              arch_days = {}
+              arch_p = Path("data/macro_archive.json.gz")
+              if arch_p.exists():
+                  with gzip.open(arch_p, "rt", encoding="utf-8") as fp:
+                      arch_days = (json.load(fp).get("days") or {})
+              day_rec = arch_days.get(latest_lab) or {}
+              for key in ("txForeignOiNet", "mtxRetailRatio", "twseMaintRatio"):
+                  if day_rec.get(key) is None:
+                      missing_reasons.append(f"macro_archive[{latest_lab}].{key}=None")
+              tx_latest = (
+                  ((sum_obj.get("macro") or {}).get("futures_slopes") or {}).get("metrics") or {}
+              ).get("txForeignOiNet", {}).get("latest")
+              if tx_latest is None:
+                  missing_reasons.append("pulse_summary.macro.futures_slopes.metrics.txForeignOiNet.latest=None")
+
+          if not latest_lab:
+              print("Skip: no lab trading dates found.")
               should = "false"
-          else:
+          elif not cur_dt or latest_lab > cur_dt:
               print(f"Run: new trading date detected (lab={latest_lab} > current={cur_dt}).")
               should = "true"
+          elif missing_reasons:
+              print(f"Run (self-heal): latest_lab={latest_lab} missing core fields -> {', '.join(missing_reasons)}")
+              should = "true"
+          else:
+              print(f"Skip: no newer lab trading date and core fields complete (lab={latest_lab}, current={cur_dt}).")
+              should = "false"
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fp:
               fp.write(f"should_run={should}\n")
           PY
@@ -134,7 +159,7 @@ jobs:
         if: steps.gate.outputs.should_run == 'true'
         run: python scripts/backfill_macro.py --daily-incremental --lab-dir _ext/lab
 
-      - name: 計算動能水溫 v2.2、微結構、純14雙級VIP、官方注意處置與35產業/25次題材RRG
+      - name: 計算動能水溫 v2.3、微結構、純14雙級VIP、官方注意處置與35產業/25次題材RRG
         if: steps.gate.outputs.should_run == 'true'
         run: python scripts/build_pulse.py --lab-dir _ext/lab --screener-dir _ext/screener --fund-dir _ext/fund
 
@@ -178,7 +203,7 @@ jobs:
           if git diff --staged --quiet; then
             echo "今日無新資料變更"
           else
-            git commit -m "data: 每日盤後更新動能水溫 v2.2、維持率、純14雙級VIP與注意處置"
+            git commit -m "data: 每日盤後更新動能水溫 v2.3、維持率、純14雙級VIP與注意處置"
             for i in 1 2 3; do
               git pull --rebase --autostash origin main
               git push && exit 0
