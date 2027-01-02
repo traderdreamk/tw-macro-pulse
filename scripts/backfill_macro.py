@@ -88,7 +88,18 @@ def parse_date_iso(raw: Any) -> str | None:
     if re.fullmatch(r"\d{8}", s):
         yr, mo, dy = int(s[:4]), int(s[4:6]), int(s[6:8])
         if 1990 <= yr <= 2100 and 1 <= mo <= 12 and 1 <= dy <= 31:
-            return f"{yr:04d}-{mo:02d}-{dy:02d}"
+            try:
+                return datetime(yr, mo, dy).strftime("%Y-%m-%d")
+            except ValueError:
+                return None
+        return None
+    if re.fullmatch(r"\d{7}", s):
+        yr, mo, dy = int(s[:3]) + 1911, int(s[3:5]), int(s[5:7])
+        if 1990 <= yr <= 2100 and 1 <= mo <= 12 and 1 <= dy <= 31:
+            try:
+                return datetime(yr, mo, dy).strftime("%Y-%m-%d")
+            except ValueError:
+                return None
         return None
     m = re.match(r"^(\d{2,4})[/\-](\d{1,2})[/\-](\d{1,2})$", s)
     if not m:

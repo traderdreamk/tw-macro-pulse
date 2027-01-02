@@ -2,7 +2,7 @@
 
 ## 專案概述
 - **站名**：台股動能水溫與資金輪動戰情室（`tw-macro-pulse`）
-- **目前版本**：`v2.3`（經典介面永久備份 tag：`v2.2-classic-ui-backup`）
+- **目前版本**：`v2.3.2`（經典介面永久備份 tag：`v2.2-classic-ui-backup`）
 - **生態位置**：個人台股生態鏈第 3 站（接力 `tw-stock-screener` 21:30 與 `tw-backtest-lab` 22:00，於週一至五 **22:25 TW** 自動更新；唯讀串接第 4 站 `tw-fundamental-lab` 基本面 API）。
 - **網址**：`https://traderdreamk.github.io/tw-macro-pulse/`
 - **架構**：`$0/月` 純靜態（Python 3.11+ + GitHub Actions + GitHub Pages + Tailwind 3.4.17 + Chart.js 4.4.1 + Lucide 0.460.0）。
@@ -46,6 +46,8 @@
 - `data/api/market_pulse_api.json`（v2.2，`< 50 KB` raw，100% 向下相容 v1.0/v1.1/v2.0/v2.1）。
 
 ## 版本變更紀錄
+- **v2.3.2（2027-01-02）**：2027 跨年／民國 116 邊界稽核與防雷（補齊 `fetch_index_history.py` 與 `backfill_macro.py` 7 碼民國年 `1160104` 與 8 碼西元年日期解析並通過閏日／2027 結算日順延與跨年斜率單元測試）、頂部升級為 **5 座研究站統一導覽列**（新增 `🗺️ 產業圖譜` → `tw-industry-atlas`）、統一晨會報告 Prompt PDF 沙盒防呆標準（原生 `<svg>` 優先、深淺切換鈕、受限 `iframe` 引導至 `report-pdf.html`）。
+- **v2.3.1（2026-12-31）**：排程防撞熱修（`backfill_macro.yml` 改每週日 03:40 巡檢並排除今日與近 3 日、`daily_pulse.yml` 自癒閘門）與實地補齊 `2026-12-30` 期權散戶缺值。
 - **v2.3（2026-12-31）**：純前端雙重升級——新增一鍵複製「投資長晨會／每週覆盤」報告 Prompt（`#copyBriefingPromptBtn` ＋ `buildMacroBriefingPrompt`，含 7 大章節／4 張圖表／跨 AI 自適應成檔協議）並同步主站 `v8.0 Quiet Luxury` 靜奢深淺雙主題；保留永久備份標籤 `v2.2-classic-ui-backup`。
 - **v2.2（2026-12-29）**：新增 2027 四階倉位紅綠燈（`compute_position_guide`：`stop`/`full`/`half`/`probe`＋高潮控倉＋慢熊假反彈警戒＋`capitulation_override` 斷頭反核破格解鎖），配合 2026/11/24 法定追繳 `120%` 新制校準 2027 實盤斷頭極端區為 `130%～138%`（舊制 `140%～148%`），同步輸出至 `pulse_summary.json` 與 `market_pulse_api.json`。
 - **v2.1（2026-12-28）**：自營交易室級重度檢修與實戰訊號升級——美股連假幾何累計對齊、期貨結算換約標記與 `MTX+0.2×TMF` 綜合散戶當量、維持率跳變防呆與 2026/11/24 130%→120% 階梯線、08:30 水溫 3 態×美股二維劇本與拉積盤抽血預警、官方 TWSE/TPEx 注意與處置微標籤、純 14 隔日沖雙級分層、炸板修復/跌停反核主升轉折指標、手機 375×620 頂部鮮度燈與 `<370KB / mtime=0` CI 守門員。

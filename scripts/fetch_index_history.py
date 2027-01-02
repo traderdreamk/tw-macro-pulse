@@ -60,16 +60,21 @@ def to_float(val: Any) -> float | None:
 
 
 def parse_roc_or_iso_date(raw: Any) -> str | None:
-    """將民國年 (115/12/01) 或西元年 (2026/12/01, 2026-12-01) 轉為 YYYY-MM-DD。"""
+    """將民國年 (115/12/01、1160104) 或西元年 (2026/12/01、2027-01-04、20270104) 轉為 YYYY-MM-DD。"""
     if not raw:
         return None
     s = str(raw).strip()
-    m = re.match(r"^(\d{2,4})[/\-](\d{1,2})[/\-](\d{1,2})$", s)
-    if not m:
-        return None
-    yr, mo, dy = int(m.group(1)), int(m.group(2)), int(m.group(3))
-    if yr < 1911:
-        yr += 1911
+    if re.fullmatch(r"\d{8}", s):
+        yr, mo, dy = int(s[:4]), int(s[4:6]), int(s[6:8])
+    elif re.fullmatch(r"\d{7}", s):
+        yr, mo, dy = int(s[:3]) + 1911, int(s[3:5]), int(s[5:7])
+    else:
+        m = re.match(r"^(\d{2,4})[/\-](\d{1,2})[/\-](\d{1,2})$", s)
+        if not m:
+            return None
+        yr, mo, dy = int(m.group(1)), int(m.group(2)), int(m.group(3))
+        if yr < 1911:
+            yr += 1911
     if not (1990 <= yr <= 2100 and 1 <= mo <= 12 and 1 <= dy <= 31):
         return None
     try:

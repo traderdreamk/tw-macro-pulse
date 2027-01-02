@@ -1344,6 +1344,66 @@ class TestWorkflowGuards(unittest.TestCase):
                 compile(dedented, "<workflow-py>", "exec")
 
 
+class TestCrossYear2027Boundaries(unittest.TestCase):
+    def test_roc_116_and_2027_date_parsing_across_all_scripts(self):
+        for raw, expected in (
+            ("116/01/04", "2027-01-04"),
+            ("116/1/4", "2027-01-04"),
+            ("1160104", "2027-01-04"),
+            ("2027-01-04", "2027-01-04"),
+            ("2027/01/04", "2027-01-04"),
+            ("20270104", "2027-01-04"),
+        ):
+            self.assertEqual(fih.parse_roc_or_iso_date(raw), expected, f"fih failed on {raw}")
+            self.assertEqual(bm.parse_date_iso(raw), expected, f"bm failed on {raw}")
+            self.assertEqual(bp.parse_roc_date_to_iso(raw), expected, f"bp failed on {raw}")
+
+        # Invalid leap day rejected cleanly
+        self.assertIsNone(fih.parse_roc_or_iso_date("20270229"))
+        self.assertIsNone(bm.parse_date_iso("1160229"))
+        self.assertIsNone(bp.parse_roc_date_to_iso("1160229"))
+
+    def test_cross_year_2026_to_2027_disposal_period_and_iter_months(self):
+        s, e = bp.parse_disposal_period("115/12/28～116/01/08")
+        self.assertEqual((s, e), ("2026-12-28", "2027-01-08"))
+        self.assertEqual(bp.classify_disposal_state(s, e, "2027-01-04"), "active")
+        self.assertEqual(bp.classify_disposal_state(s, e, "2027-01-08"), "release")
+
+        from datetime import datetime
+        months = fih.iter_months(2026, datetime(2027, 1, 2, 16, 0, tzinfo=fih.TZ_TW))
+        self.assertEqual(months[-2:], [(2026, 12), (2027, 1)])
+
+    def test_2027_settlement_dates_and_event_calendar(self):
+        # 2027-01 & 2027-02 3rd Wednesdays are normal trading days
+        self.assertTrue(bp.is_taifex_settlement_date("2027-01-20"))
+        self.assertTrue(bp.is_taifex_settlement_date("2027-02-17"))
+        # 2027-09-15 is Mid-Autumn Festival -> postpones to 2027-09-16
+        self.assertFalse(bp.is_taifex_settlement_date("2027-09-15"))
+        self.assertTrue(bp.is_taifex_settlement_date("2027-09-16"))
+
+        evs = bp.build_event_calendar((2026, 2027))
+        rev_jan = [e for e in evs if e["type"] == "revenue" and e["date"].startswith("2027-01")]
+        rev_feb = [e for e in evs if e["type"] == "revenue" and e["date"].startswith("2027-02")]
+        self.assertEqual(rev_jan[0]["date"], "2027-01-11")  # Sun 1/10 -> Mon 1/11
+        self.assertEqual(rev_feb[0]["date"], "2027-02-11")  # LNY 2/10 -> open 2/11
+
+    def test_cross_year_futures_5d_slopes_2026_to_2027(self):
+        days_map = {
+            "2026-12-28": {"txForeignOiNet": -98000, "mtxRetailNet": 5000, "mtxTotalOI": 25000, "tmfRetailNet": 15000, "tmfTotalOI": 75000, "mtxRetailRatio": 20.0, "tmfRetailRatio": 20.0},
+            "2026-12-29": {"txForeignOiNet": -99000, "mtxRetailNet": 5200, "mtxTotalOI": 26000, "tmfRetailNet": 15200, "tmfTotalOI": 76000, "mtxRetailRatio": 20.0, "tmfRetailRatio": 20.0},
+            "2026-12-30": {"txForeignOiNet": -100000, "mtxRetailNet": 5400, "mtxTotalOI": 27000, "tmfRetailNet": 15400, "tmfTotalOI": 77000, "mtxRetailRatio": 20.0, "tmfRetailRatio": 20.0},
+            "2026-12-31": {"txForeignOiNet": -101000, "mtxRetailNet": 5600, "mtxTotalOI": 28000, "tmfRetailNet": 15600, "tmfTotalOI": 78000, "mtxRetailRatio": 20.0, "tmfRetailRatio": 20.0},
+            "2027-01-04": {"txForeignOiNet": -96000, "mtxRetailNet": 4800, "mtxTotalOI": 24000, "tmfRetailNet": 12000, "tmfTotalOI": 60000, "mtxRetailRatio": 20.0, "tmfRetailRatio": 20.0},
+            "2027-01-05": {"txForeignOiNet": -93000, "mtxRetailNet": 4500, "mtxTotalOI": 25000, "tmfRetailNet": 12500, "tmfTotalOI": 62500, "mtxRetailRatio": 18.0, "tmfRetailRatio": 20.0},
+        }
+        slopes = bp.compute_futures_slopes(days_map, sorted(days_map.keys()), set(), window=5)
+        self.assertEqual(slopes["latest_date"], "2027-01-05")
+        self.assertFalse(slopes["crosses_settlement"])
+        self.assertEqual(slopes["metrics"]["txForeignOiNet"]["raw_5d_chg"], 5000.0)
+        self.assertEqual(slopes["metrics"]["retailEqRatio"]["clean_base_date"], "2026-12-28")
+        self.assertIsNotNone(slopes["metrics"]["retailEqRatio"]["raw_5d_chg"])
+
+
 if __name__ == "__main__":
     unittest.main()
 

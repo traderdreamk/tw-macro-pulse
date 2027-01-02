@@ -474,17 +474,19 @@ test("backfill_macro.yml v2.3 enforces weekly Sun cron, shared lock, recent-3-da
   assert.match(backfillYml, /mtime == 0/);
 });
 
-test("v2.3 version is synced across code, manifest, workflows, and docs", () => {
+test("v2.3.2 version is synced across code, manifest, workflows, and docs", () => {
   const { api } = loadAppSandbox();
-  assert.equal(api.APP_VERSION, "2.3");
-  assert.match(indexHtml, /v2\.3/);
-  assert.match(manifestJson.name, /v2\.3/);
+  assert.equal(api.APP_VERSION, "2.3.2");
+  assert.match(indexHtml, /v2\.3\.2/);
+  assert.match(manifestJson.name, /v2\.3\.2/);
   assert.equal(manifestJson.short_name, "動能水溫");
+  assert.match(indexHtml, /https:\/\/traderdreamk\.github\.io\/tw-industry-atlas\//);
+  assert.match(indexHtml, /產業圖譜/);
   assert.match(workflowYml, /v2\.3/);
   assert.match(backfillYml, /v2\.3/);
   assert.match(reqTxt, /requests==2\.32\.3/);
   assert.ok(agentsMd.includes("tw_pulse_*") && agentsMd.includes("v2.2-classic-ui-backup"));
-  assert.ok(memoryMd.includes("v2.3") && memoryMd.includes("v2.2-classic-ui-backup"));
+  assert.ok(memoryMd.includes("v2.3.2") && memoryMd.includes("v2.2-classic-ui-backup"));
   assert.ok(readmeMd.includes("v2.3") && readmeMd.includes("v2.2-classic-ui-backup"));
 });
 
@@ -721,6 +723,10 @@ test("buildMacroBriefingPrompt includes all 7 chapters, 4 charts, and cross-AI p
   assert.match(prompt, /ChatGPT/);
   assert.match(prompt, /純文字環境/);
   assert.match(prompt, /#F6F5F1/);
+  assert.match(prompt, /<svg>/);
+  assert.match(prompt, /深／淺色主題切換鈕/);
+  assert.match(prompt, /iframe 沙盒/);
+  assert.match(prompt, /https:\/\/traderdreamk\.github\.io\/tw-fundamental-lab\/report-pdf\.html/);
 });
 
 test("buildMacroBriefingPrompt packs real verified hard data across all modules", () => {

@@ -1,8 +1,8 @@
-/* 台股動能水溫與資金輪動戰情室 — 前端主程式 (v2.3) */
+/* 台股動能水溫與資金輪動戰情室 — 前端主程式 (v2.3.2) */
 (function () {
   "use strict";
 
-  const APP_VERSION = "2.3";
+  const APP_VERSION = "2.3.2";
   const LOW_SAMPLE_THRESHOLD = 15;
   const MAINT_REGIME_CHANGE_DATE = "2026-11-24";
   const SCREENER_BASE = "https://traderdreamk.github.io/tw-stock-screener/";
@@ -2734,7 +2734,7 @@
       `4. 明日 09:00 純隔日沖風險分佈圖（紅燈孤軍 vs 黃燈接力純買超與佔量%）`,
       ``,
       `【跨 AI 環境自適應成檔協議】`,
-      `- 若你在 Claude Artifacts 或 Gemini Canvas：請直接輸出「單檔 Quiet Luxury 淺色可列印 PDF HTML」（背景 #F6F5F1、卡片 #FFFFFF、邊框 #E6E4DD、主字 #141518、紅漲 #B91C1C、綠跌 #15803D），內建 Chart.js 或原生 SVG 繪製上述 4 張圖表，並含 @media print 分頁優化。`,
+      `- 若你在 Claude Artifacts 或 Gemini Canvas：請直接輸出「單檔 Quiet Luxury 淺色紙本可列印 PDF HTML」（背景 #F6F5F1、卡片 #FFFFFF、邊框 #E6E4DD、主字 #141518、紅漲 #B91C1C、綠跌 #15803D，並內建深／淺色主題切換鈕），圖表強制優先使用原生內嵌 <svg>（避免手機列印 PDF 空白），含 @media print 分頁優化；列印按鈕須偵測是否處於受限 iframe 沙盒，若受限則顯示頁內提示（禁用 alert）引導複製 HTML 並貼至 https://traderdreamk.github.io/tw-fundamental-lab/report-pdf.html 轉存 PDF。`,
       `- 若你在 ChatGPT：請用 Python 產生並提供上述單檔 HTML 報告供使用者直接下載。`,
       `- 若在純文字環境：請先輸出精煉 Markdown 7 大章節，再附上完整單檔 HTML 原始碼供另存瀏覽。`,
     ].join("\n");
